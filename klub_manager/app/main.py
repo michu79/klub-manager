@@ -1,0 +1,3754 @@
+from flask import Flask, render_template, request, redirect, url_for, flash, send_from_directory, session, abort
+import sqlite3
+import os
+import uuid
+import secrets
+import hmac
+import hashlib
+from decimal import Decimal, InvalidOperation
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+import threading
+import time
+from werkzeug.utils import secure_filename
+
+app = Flask(__name__)
+
+DATA = "/data"
+DB = os.environ.get("KLUB_MANAGER_DB", os.path.join(DATA, "klub_manager.db"))
+PHOTOS = os.path.join(DATA, "photos")
+CONTRACTS = os.path.join(DATA, "contracts")
+COACH_PHOTOS = os.path.join(DATA, "coaches_photos")
+COACH_LICENSES = os.path.join(DATA, "coaches_licenses")
+
+os.makedirs(PHOTOS, exist_ok=True)
+os.makedirs(CONTRACTS, exist_ok=True)
+os.makedirs(COACH_PHOTOS, exist_ok=True)
+os.makedirs(COACH_LICENSES, exist_ok=True)
+
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+key_file = os.path.join(DATA, "secret_key")
+if os.path.exists(key_file):
+    with open(key_file) as f:
+        app.secret_key = f.read()
+else:
+    app.secret_key = secrets.token_hex(32)
+    with open(key_file, "w") as f:
+        f.write(app.secret_key)
+
+def connect():
+    db = sqlite3.connect(DB)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+def init_db():
+    with connect() as db:
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS players (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            first_name TEXT NOT NULL,
+            last_name TEXT NOT NULL,
+            birth_date TEXT,
+            group_name TEXT,
+            parent_name TEXT,
+            phone TEXT,
+            email TEXT,
+            monthly_fee INTEGER DEFAULT 8000,
+            photo TEXT,
+            active INTEGER DEFAULT 1,
+            created_at TEXT
+        )
+        """)
+        columns = {r["name"] for r in db.execute("PRAGMA table_info(players)")}
+        migrations = {
+            "created_at": "TEXT",
+            "photo": "TEXT",
+            "active": "INTEGER DEFAULT 1",
+            "fee_exempt": "INTEGER DEFAULT 0",
+            "contract_signed": "INTEGER DEFAULT 0",
+            "contract_file": "TEXT",
+            "contract_filename": "TEXT"
+        }
+        for name, definition in migrations.items():
+            if name not in columns:
+                db.execute(f"ALTER TABLE players ADD COLUMN {name} {definition}")
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS families (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            third_child_fee INTEGER NOT NULL DEFAULT 4000,
+            created_at TEXT
+        )
+        """)
+
+        family_columns = {
+            r["name"] for r in db.execute("PRAGMA table_info(families)")
+        }
+        if "archived_at" not in family_columns:
+            db.execute("ALTER TABLE families ADD COLUMN archived_at TEXT")
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS family_members (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            family_id INTEGER NOT NULL,
+            player_id INTEGER NOT NULL UNIQUE,
+            position INTEGER NOT NULL DEFAULT 1,
+            FOREIGN KEY(family_id) REFERENCES families(id),
+            FOREIGN KEY(player_id) REFERENCES players(id),
+            UNIQUE(family_id, position)
+        )
+        """)
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS family_memberships (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            family_id INTEGER NOT NULL,
+            player_id INTEGER NOT NULL,
+            position INTEGER NOT NULL,
+            valid_from TEXT NOT NULL,
+            valid_to TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(family_id) REFERENCES families(id),
+            FOREIGN KEY(player_id) REFERENCES players(id),
+            CHECK(valid_to IS NULL OR valid_to >= valid_from)
+        )
+        """)
+
+        db.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_family_memberships_active_player
+        ON family_memberships(player_id) WHERE valid_to IS NULL
+        """)
+
+        db.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_family_memberships_active_position
+        ON family_memberships(family_id, position) WHERE valid_to IS NULL
+        """)
+
+        db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_family_memberships_dates
+        ON family_memberships(player_id, valid_from, valid_to)
+        """)
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS family_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            family_id INTEGER NOT NULL,
+            amount INTEGER NOT NULL,
+            payment_date TEXT NOT NULL,
+            description TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(family_id) REFERENCES families(id),
+            CHECK(amount > 0)
+        )
+        """)
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS family_payment_parts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            family_payment_id INTEGER NOT NULL,
+            payment_id INTEGER NOT NULL UNIQUE,
+            player_id INTEGER NOT NULL,
+            amount INTEGER NOT NULL,
+            FOREIGN KEY(family_payment_id) REFERENCES family_payments(id),
+            FOREIGN KEY(payment_id) REFERENCES payments(id),
+            FOREIGN KEY(player_id) REFERENCES players(id),
+            UNIQUE(family_payment_id, player_id),
+            CHECK(amount > 0)
+        )
+        """)
+
+        db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_family_payments_family_date
+        ON family_payments(family_id, payment_date, id)
+        """)
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            player_id INTEGER NOT NULL,
+            amount INTEGER NOT NULL,
+            payment_date TEXT NOT NULL,
+            description TEXT,
+            FOREIGN KEY(player_id) REFERENCES players(id)
+        )
+        """)
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS monthly_charges (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            player_id INTEGER NOT NULL,
+            month TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(player_id, month),
+            FOREIGN KEY(player_id) REFERENCES players(id)
+        )
+        """)
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS payment_allocations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            payment_id INTEGER NOT NULL,
+            charge_id INTEGER NOT NULL,
+            amount INTEGER NOT NULL,
+            FOREIGN KEY(payment_id) REFERENCES payments(id),
+            FOREIGN KEY(charge_id) REFERENCES monthly_charges(id),
+            UNIQUE(payment_id, charge_id)
+        )
+        """)
+
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('admin', 'viewer')),
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+
+        # Kartoteka trenerów – moduł 1.2.0
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS coaches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            first_name TEXT NOT NULL,
+            last_name TEXT NOT NULL,
+            phone TEXT,
+            email TEXT,
+            photo TEXT,
+            hourly_rate INTEGER NOT NULL DEFAULT 0 CHECK(hourly_rate >= 0),
+            license_type TEXT NOT NULL DEFAULT 'Brak licencji',
+            license_number TEXT,
+            license_obtained_date TEXT,
+            license_expiry_date TEXT,
+            license_file TEXT,
+            license_filename TEXT,
+            additional_qualifications TEXT,
+            additional_info TEXT,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT
+        )
+        """)
+
+        # Powiązanie trenerów z istniejącymi grupami zawodników.
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS coach_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            coach_id INTEGER NOT NULL,
+            group_name TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(coach_id) REFERENCES coaches(id),
+            UNIQUE(coach_id, group_name)
+        )
+        """)
+
+        db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_coaches_active
+        ON coaches(active, last_name, first_name)
+        """)
+
+        db.execute("""
+        CREATE INDEX IF NOT EXISTS idx_coach_groups_group
+        ON coach_groups(group_name)
+        """)
+
+        # Migracja kont: dodanie roli trenera i powiązania z kartoteką.
+        user_columns = {
+            r["name"] for r in db.execute("PRAGMA table_info(users)")
+        }
+        user_sql = db.execute("""
+            SELECT sql FROM sqlite_master
+            WHERE type='table' AND name='users'
+        """).fetchone()["sql"]
+
+        if "trainer" not in user_sql or "coach_id" not in user_columns:
+            db.execute("""
+                CREATE TABLE users_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK(role IN ('admin', 'viewer', 'trainer')),
+                    coach_id INTEGER UNIQUE,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY(coach_id) REFERENCES coaches(id)
+                )
+            """)
+            old_columns = user_columns
+            coach_expr = "coach_id" if "coach_id" in old_columns else "NULL"
+            db.execute(f"""
+                INSERT INTO users_new
+                    (id, username, password_hash, role, coach_id, active, created_at)
+                SELECT id, username, password_hash, role, {coach_expr}, active, created_at
+                FROM users
+            """)
+            db.execute("DROP TABLE users")
+            db.execute("ALTER TABLE users_new RENAME TO users")
+
+        # Wielokrotne przypisania zawodników do grup.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS player_groups (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                player_id INTEGER NOT NULL,
+                group_name TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(player_id) REFERENCES players(id),
+                UNIQUE(player_id, group_name)
+            )
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_player_groups_group
+            ON player_groups(group_name)
+        """)
+        db.execute("""
+            INSERT OR IGNORE INTO player_groups (player_id, group_name)
+            SELECT id, TRIM(group_name)
+            FROM players
+            WHERE group_name IS NOT NULL AND TRIM(group_name) != ''
+        """)
+
+        # Harmonogram stałych terminów treningowych grup.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS training_schedule (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_name TEXT NOT NULL,
+                weekday INTEGER NOT NULL CHECK(weekday BETWEEN 0 AND 6),
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CHECK(start_time < end_time),
+                UNIQUE(group_name, weekday, start_time)
+            )
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_training_schedule_group_day
+            ON training_schedule(group_name, weekday, start_time)
+        """)
+
+        # Konkretne treningi wynikające z harmonogramu.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS training_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                schedule_id INTEGER,
+                group_name TEXT NOT NULL,
+                training_date TEXT NOT NULL,
+                start_time TEXT NOT NULL,
+                end_time TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'scheduled'
+                    CHECK(status IN ('scheduled', 'cancelled')),
+                created_by_coach_id INTEGER,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT,
+                CHECK(start_time < end_time),
+                UNIQUE(group_name, training_date, start_time),
+                FOREIGN KEY(schedule_id)
+                    REFERENCES training_schedule(id) ON DELETE SET NULL,
+                FOREIGN KEY(created_by_coach_id)
+                    REFERENCES coaches(id) ON DELETE SET NULL
+            )
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_training_sessions_date_group
+            ON training_sessions(training_date, group_name)
+        """)
+
+        # Obecność zawodników na konkretnym treningu.
+        # is_guest=1 oznacza gościa dopisanego tylko do tego treningu.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS training_attendance (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                player_id INTEGER NOT NULL,
+                status TEXT NOT NULL
+                    CHECK(status IN ('present', 'absent', 'excused')),
+                is_guest INTEGER NOT NULL DEFAULT 0
+                    CHECK(is_guest IN (0, 1)),
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT,
+                UNIQUE(session_id, player_id),
+                FOREIGN KEY(session_id)
+                    REFERENCES training_sessions(id) ON DELETE CASCADE,
+                FOREIGN KEY(player_id)
+                    REFERENCES players(id) ON DELETE RESTRICT
+            )
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_training_attendance_player
+            ON training_attendance(player_id, session_id)
+        """)
+
+        # Jednorazowe przeniesienie obecnego hasła do konta admin.
+        if not db.execute(
+            "SELECT id FROM users WHERE username='admin'"
+        ).fetchone():
+            try:
+                with open("/share/password.hash") as password_file:
+                    legacy_hash = password_file.read().strip()
+                salt, digest = legacy_hash.split(":", 1)
+                if len(salt) == 32 and len(digest) == 64:
+                    db.execute("""
+                        INSERT INTO users (username, password_hash, role)
+                        VALUES ('admin', ?, 'admin')
+                    """, (legacy_hash,))
+            except Exception as e:
+                print("Nie udało się przenieść hasła administratora:", repr(e))
+
+@app.before_request
+def csrf_check():
+    if request.method == "POST":
+        token = session.get("_csrf")
+        submitted = request.form.get("_csrf", "")
+        if not token or not hmac.compare_digest(token, submitted):
+            abort(400, "Nieprawidłowy token formularza. Odśwież stronę.")
+
+VIEWER_ENDPOINTS = {
+    "dashboard",
+    "monthly_report",
+    "unpaid_fees",
+    "families",
+    "players",
+    "player_detail",
+    "photo",
+    "coaches",
+    "coach_detail",
+    "coach_photo",
+    "logout",
+}
+
+TRAINER_ENDPOINTS = {
+    "trainer_dashboard",
+    "trainer_schedule",
+    "trainer_attendance",
+    "logout",
+}
+
+
+@app.before_request
+def require_login():
+    if request.endpoint in ("login", "static"):
+        return
+
+    if not session.get("authenticated"):
+        return redirect(url_for("login"))
+
+    role = session.get("role")
+
+    if role == "admin":
+        return
+
+    if role == "trainer":
+        if not session.get("coach_id"):
+            session.clear()
+            return redirect(url_for("login"))
+
+        if request.endpoint not in TRAINER_ENDPOINTS:
+            abort(403)
+
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            if request.endpoint not in (
+                "logout",
+                "trainer_schedule",
+                "trainer_attendance",
+            ):
+                abort(403)
+
+        return
+
+    if role != "viewer":
+        session.clear()
+        abort(403)
+
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        if request.endpoint != "logout":
+            abort(403)
+
+    if request.endpoint not in VIEWER_ENDPOINTS:
+        abort(403)
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if session.get("authenticated") and session.get("role"):
+        if session.get("role") == "trainer":
+            if session.get("coach_id"):
+                return redirect(url_for("trainer_dashboard"))
+            session.clear()
+        else:
+            return redirect(url_for("dashboard"))
+
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+
+        init_db()
+
+        with connect() as db:
+            user = db.execute("""
+                SELECT u.id, u.username, u.password_hash,
+                       u.role, u.coach_id,
+                       c.active AS coach_active
+                FROM users u
+                LEFT JOIN coaches c ON c.id = u.coach_id
+                WHERE u.username = ? AND u.active = 1
+            """, (username,)).fetchone()
+
+        if user:
+            try:
+                salt, expected = user["password_hash"].split(":", 1)
+                actual = hashlib.pbkdf2_hmac(
+                    "sha256", password.encode(), salt.encode(), 300000
+                ).hex()
+
+                if hmac.compare_digest(actual, expected):
+                    if user["role"] == "trainer":
+                        if not user["coach_id"] or user["coach_active"] != 1:
+                            flash(
+                                "Konto trenera nie ma przypisanej aktywnej kartoteki.",
+                                "error"
+                            )
+                            return render_template("login.html")
+
+                    session.clear()
+                    session["authenticated"] = True
+                    session["user_id"] = user["id"]
+                    session["username"] = user["username"]
+                    session["role"] = user["role"]
+
+                    if user["role"] == "trainer":
+                        session["coach_id"] = user["coach_id"]
+
+                    session["_csrf"] = secrets.token_urlsafe(32)
+
+                    if user["role"] == "trainer":
+                        return redirect(url_for("trainer_dashboard"))
+
+                    return redirect(url_for("dashboard"))
+
+            except Exception:
+                pass
+
+        flash("Nieprawidłowy login lub hasło.", "error")
+
+    return render_template("login.html")
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
+@app.context_processor
+def common():
+    session.setdefault("_csrf", secrets.token_urlsafe(32))
+    return {
+        "csrf_token": session["_csrf"],
+        "is_admin": session.get("role") == "admin",
+    }
+
+@app.route("/users", methods=["GET", "POST"])
+def users():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        role = request.form.get("role", "")
+        coach_value = request.form.get("coach_id", "").strip()
+
+        coach_id = None
+
+        if not (3 <= len(username) <= 32) or not all(
+            c.isalnum() or c in "._-" for c in username
+        ):
+            flash("Login musi mieć 3–32 znaki: litery, cyfry, kropka, myślnik lub podkreślenie.", "error")
+        elif len(password) < 8:
+            flash("Hasło musi mieć co najmniej 8 znaków.", "error")
+        elif role not in ("admin", "viewer", "trainer"):
+            flash("Nieprawidłowa rola konta.", "error")
+        else:
+            try:
+                with connect() as db:
+                    if role == "trainer":
+                        if not coach_value:
+                            raise ValueError("Wybierz kartotekę trenera.")
+
+                        try:
+                            coach_id = int(coach_value)
+                        except ValueError:
+                            raise ValueError("Nieprawidłowa kartoteka trenera.")
+
+                        coach = db.execute("""
+                            SELECT id FROM coaches
+                            WHERE id = ? AND active = 1
+                        """, (coach_id,)).fetchone()
+
+                        if not coach:
+                            raise ValueError("Wybrany trener nie istnieje lub jest nieaktywny.")
+
+                        linked = db.execute("""
+                            SELECT id FROM users WHERE coach_id = ?
+                        """, (coach_id,)).fetchone()
+
+                        if linked:
+                            raise ValueError("Ten trener ma już przypisane konto.")
+                    else:
+                        coach_id = None
+
+                    salt = secrets.token_hex(16)
+                    digest = hashlib.pbkdf2_hmac(
+                        "sha256", password.encode(), salt.encode(), 300000
+                    ).hex()
+
+                    db.execute("""
+                        INSERT INTO users
+                            (username, password_hash, role, coach_id)
+                        VALUES (?, ?, ?, ?)
+                    """, (username, salt + ":" + digest, role, coach_id))
+
+                flash("Konto zostało utworzone.", "success")
+
+            except ValueError as e:
+                flash(str(e), "error")
+            except sqlite3.IntegrityError:
+                flash("Login lub kartoteka trenera są już przypisane do innego konta.", "error")
+
+        return redirect(url_for("users"))
+
+    with connect() as db:
+        accounts = db.execute("""
+            SELECT u.id, u.username, u.role, u.coach_id,
+                   u.active, u.created_at,
+                   CASE
+                       WHEN c.id IS NOT NULL
+                       THEN c.first_name || ' ' || c.last_name
+                       ELSE NULL
+                   END AS coach_name
+            FROM users u
+            LEFT JOIN coaches c ON c.id = u.coach_id
+            ORDER BY u.username
+        """).fetchall()
+
+        available_coaches = db.execute("""
+            SELECT c.id, c.first_name, c.last_name
+            FROM coaches c
+            WHERE c.active = 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM users u WHERE u.coach_id = c.id
+              )
+            ORDER BY c.last_name, c.first_name
+        """).fetchall()
+
+    return render_template(
+        "users.html",
+        accounts=accounts,
+        available_coaches=available_coaches
+    )
+
+
+@app.route("/users/<int:user_id>/password", methods=["POST"])
+def user_password(user_id):
+    password = request.form.get("password", "")
+
+    if len(password) < 8:
+        flash("Hasło musi mieć co najmniej 8 znaków.", "error")
+        return redirect(url_for("users"))
+
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), salt.encode(), 300000
+    ).hex()
+
+    with connect() as db:
+        result = db.execute("""
+            UPDATE users SET password_hash = ? WHERE id = ?
+        """, (salt + ":" + digest, user_id))
+
+    if result.rowcount:
+        flash("Hasło zostało zmienione.", "success")
+    else:
+        flash("Nie znaleziono konta.", "error")
+
+    return redirect(url_for("users"))
+
+
+@app.route("/users/<int:user_id>/toggle", methods=["POST"])
+def user_toggle(user_id):
+    if user_id == session.get("user_id"):
+        flash("Nie możesz zablokować własnego konta.", "error")
+        return redirect(url_for("users"))
+
+    with connect() as db:
+        target = db.execute(
+            "SELECT id, role, active FROM users WHERE id = ?",
+            (user_id,)
+        ).fetchone()
+
+        if not target:
+            flash("Nie znaleziono konta.", "error")
+        elif target["role"] == "admin" and target["active"]:
+            active_admins = db.execute("""
+                SELECT COUNT(*) FROM users
+                WHERE role = 'admin' AND active = 1
+            """).fetchone()[0]
+
+            if active_admins <= 1:
+                flash("Nie można zablokować ostatniego aktywnego administratora.", "error")
+            else:
+                db.execute(
+                    "UPDATE users SET active = 0 WHERE id = ?",
+                    (user_id,)
+                )
+                flash("Konto administratora zostało zablokowane.", "success")
+        else:
+            new_status = 0 if target["active"] else 1
+            db.execute(
+                "UPDATE users SET active = ? WHERE id = ?",
+                (new_status, user_id)
+            )
+            flash("Status konta został zmieniony.", "success")
+
+    return redirect(url_for("users"))
+
+
+@app.template_filter("money")
+def money(value):
+    return f"{(value or 0) / 100:.2f} zł".replace(".", ",")
+
+def save_photo(file):
+    if not file or not file.filename:
+        return None
+
+    filename = secure_filename(file.filename)
+    ext = os.path.splitext(filename)[1].lower()
+
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        raise ValueError("Dozwolone zdjęcia: JPG, PNG i WEBP.")
+
+    header = file.stream.read(12)
+    file.stream.seek(0)
+
+    valid = (
+        header.startswith(b"\xff\xd8\xff")
+        or header.startswith(b"\x89PNG\r\n\x1a\n")
+        or (header.startswith(b"RIFF") and header[8:12] == b"WEBP")
+    )
+    if not valid:
+        raise ValueError("Plik nie jest prawidłowym zdjęciem.")
+
+    new_name = uuid.uuid4().hex + ext
+    file.save(os.path.join(PHOTOS, new_name))
+    return new_name
+
+def save_contract(file):
+    if not file or not file.filename:
+        return None
+
+    original = secure_filename(file.filename)
+    ext = os.path.splitext(original)[1].lower()
+
+    if ext not in (".pdf", ".jpg", ".jpeg", ".png"):
+        raise ValueError("Umowa musi być plikiem PDF, JPG lub PNG.")
+
+    file.stream.seek(0, os.SEEK_END)
+    size = file.stream.tell()
+    file.stream.seek(0)
+
+    if size <= 0 or size > 10 * 1024 * 1024:
+        raise ValueError("Umowa musi mieć maksymalnie 10 MB.")
+
+    header = file.stream.read(12)
+    file.stream.seek(0)
+
+    valid = (
+        (ext == ".pdf" and header.startswith(b"%PDF-"))
+        or (ext in (".jpg", ".jpeg") and header.startswith(b"\\xff\\xd8\\xff"))
+        or (ext == ".png" and header.startswith(b"\\x89PNG\\r\\n\\x1a\\n"))
+    )
+
+    if not valid:
+        raise ValueError("Zawartość pliku nie odpowiada jego formatowi.")
+
+    os.makedirs(CONTRACTS, exist_ok=True)
+    new_name = uuid.uuid4().hex + ext
+    file.save(os.path.join(CONTRACTS, new_name))
+
+    return new_name, original or ("umowa" + ext)
+
+
+
+def save_coach_photo(file):
+    if not file or not file.filename:
+        return None
+
+    filename = secure_filename(file.filename)
+    ext = os.path.splitext(filename)[1].lower()
+
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        raise ValueError("Zdjęcie trenera musi być JPG, PNG lub WEBP.")
+
+    header = file.stream.read(12)
+    file.stream.seek(0)
+
+    valid = (
+        header.startswith(bytes([255, 216, 255]))
+        or header.startswith(bytes([137, 80, 78, 71, 13, 10, 26, 10]))
+        or (header.startswith(b"RIFF") and header[8:12] == b"WEBP")
+    )
+
+    if not valid:
+        raise ValueError("Plik nie jest prawidłowym zdjęciem.")
+
+    os.makedirs(COACH_PHOTOS, exist_ok=True)
+    new_name = uuid.uuid4().hex + ext
+    file.save(os.path.join(COACH_PHOTOS, new_name))
+    return new_name
+
+
+def save_coach_license(file):
+    if not file or not file.filename:
+        return None
+
+    original = secure_filename(file.filename)
+    ext = os.path.splitext(original)[1].lower()
+
+    if ext not in (".pdf", ".jpg", ".jpeg", ".png"):
+        raise ValueError("Licencja musi być plikiem PDF, JPG lub PNG.")
+
+    file.stream.seek(0, os.SEEK_END)
+    size = file.stream.tell()
+    file.stream.seek(0)
+
+    if size <= 0 or size > 10 * 1024 * 1024:
+        raise ValueError("Dokument licencji musi mieć maksymalnie 10 MB.")
+
+    header = file.stream.read(12)
+    file.stream.seek(0)
+
+    valid = (
+        (ext == ".pdf" and header.startswith(b"%PDF-"))
+        or (ext in (".jpg", ".jpeg") and header.startswith(bytes([255, 216, 255])))
+        or (ext == ".png" and header.startswith(bytes([137, 80, 78, 71, 13, 10, 26, 10])))
+    )
+
+    if not valid:
+        raise ValueError("Zawartość pliku nie odpowiada jego formatowi.")
+
+    os.makedirs(COACH_LICENSES, exist_ok=True)
+    new_name = uuid.uuid4().hex + ext
+    file.save(os.path.join(COACH_LICENSES, new_name))
+
+    return new_name, original or ("licencja" + ext)
+
+
+def get_player(player_id):
+    with connect() as db:
+        player = db.execute(
+            "SELECT * FROM players WHERE id=?", (player_id,)
+        ).fetchone()
+    if not player:
+        abort(404)
+    return player
+
+
+def get_coach(coach_id):
+    with connect() as db:
+        coach = db.execute(
+            "SELECT * FROM coaches WHERE id=?", (coach_id,)
+        ).fetchone()
+    if not coach:
+        abort(404)
+    return coach
+
+
+def ensure_monthly_charge(db, player_id, month):
+    """Bezpiecznie tworzy lub aktualizuje naliczenie według aktualnej stawki."""
+    fee = monthly_fee_for(db, player_id, month)
+
+    existing = db.execute("""
+        SELECT id, amount FROM monthly_charges
+        WHERE player_id=? AND month=?
+    """, (player_id, month)).fetchone()
+
+    if existing is None:
+        if fee > 0:
+            db.execute("""
+                INSERT INTO monthly_charges (player_id, month, amount)
+                VALUES (?, ?, ?)
+            """, (player_id, month, fee))
+        return
+
+    # Nie zmieniamy historycznych naliczeń.
+    if month < datetime.now().strftime("%Y-%m"):
+        return
+
+    allocated = db.execute("""
+        SELECT COALESCE(SUM(amount), 0)
+        FROM payment_allocations
+        WHERE charge_id=?
+    """, (existing["id"],)).fetchone()[0]
+
+    # Każde naliczenie z przypisaną wpłatą pozostaje nietknięte.
+    if int(allocated or 0) != 0:
+        return
+
+    if int(existing["amount"]) != fee:
+        db.execute("""
+            UPDATE monthly_charges SET amount=? WHERE id=?
+        """, (fee, existing["id"]))
+
+
+def monthly_fee_for(db, player_id, month):
+    """Zwraca miesięczną składkę w groszach z uwzględnieniem promocji rodzinnej."""
+    player = db.execute("""
+        SELECT id, monthly_fee, active, fee_exempt, contract_signed
+        FROM players WHERE id=?
+    """, (player_id,)).fetchone()
+
+    if not player or not player["active"] or player["fee_exempt"]:
+        return 0
+
+    individual_fee = int(player["monthly_fee"] or 0)
+
+    # Bez podpisanej umowy zawodnik płaci normalną składkę
+    # i nie zajmuje miejsca w kolejności promocyjnej.
+    if not player["contract_signed"]:
+        return individual_fee
+
+    month_start = month + "-01"
+
+    membership = db.execute("""
+        SELECT fm.family_id, f.third_child_fee
+        FROM family_memberships fm
+        JOIN families f ON f.id=fm.family_id
+        WHERE fm.player_id=?
+          AND fm.valid_from <= ?
+          AND (fm.valid_to IS NULL OR fm.valid_to >= ?)
+        LIMIT 1
+    """, (player_id, month_start, month_start)).fetchone()
+
+    if not membership:
+        return individual_fee
+
+    eligible = db.execute("""
+        SELECT fm.player_id
+        FROM family_memberships fm
+        JOIN players p ON p.id=fm.player_id
+        WHERE fm.family_id=?
+          AND fm.valid_from <= ?
+          AND (fm.valid_to IS NULL OR fm.valid_to >= ?)
+          AND p.active=1
+          AND p.contract_signed=1
+          AND p.fee_exempt=0
+        ORDER BY fm.position, fm.player_id
+    """, (
+        membership["family_id"], month_start, month_start
+    )).fetchall()
+
+    eligible_ids = [row["player_id"] for row in eligible]
+
+    if player_id not in eligible_ids:
+        return individual_fee
+
+    position = eligible_ids.index(player_id)
+
+    if position == 0:
+        return 8000
+    if position == 1:
+        return 6000
+    if position == 2:
+        return int(membership["third_child_fee"] or 0)
+
+    return 0
+
+@app.route("/trener")
+def trainer_dashboard():
+    coach_id = session.get("coach_id")
+    if not coach_id:
+        abort(403)
+
+    with connect() as db:
+        coach = db.execute("""
+            SELECT id, first_name, last_name
+            FROM coaches
+            WHERE id = ? AND active = 1
+        """, (coach_id,)).fetchone()
+
+        if not coach:
+            abort(403)
+
+        groups = db.execute("""
+            SELECT cg.group_name,
+                   COUNT(DISTINCT CASE
+                       WHEN p.active = 1 THEN pg.player_id
+                   END) AS player_count
+            FROM coach_groups cg
+            LEFT JOIN player_groups pg
+                ON pg.group_name = cg.group_name
+            LEFT JOIN players p
+                ON p.id = pg.player_id
+            WHERE cg.coach_id = ?
+            GROUP BY cg.group_name
+            ORDER BY cg.group_name
+        """, (coach_id,)).fetchall()
+
+    return render_template(
+        "trainer_dashboard.html",
+        coach=coach,
+        groups=groups
+    )
+
+
+def trainer_placeholder_page(page_title):
+    coach_id = session.get("coach_id")
+    if not coach_id:
+        abort(403)
+
+    group_name = request.args.get("group", "").strip()
+
+    with connect() as db:
+        if group_name:
+            allowed = db.execute("""
+                SELECT 1 FROM coach_groups
+                WHERE coach_id = ? AND group_name = ?
+            """, (coach_id, group_name)).fetchone()
+
+            if not allowed:
+                abort(403)
+
+    return render_template(
+        "trainer_placeholder.html",
+        page_title=page_title,
+        group_name=group_name
+    )
+
+
+WEEKDAYS = (
+    "Poniedziałek", "Wtorek", "Środa", "Czwartek",
+    "Piątek", "Sobota", "Niedziela"
+)
+
+
+def schedule_page(is_trainer=False):
+    coach_id = session.get("coach_id") if is_trainer else None
+
+    with connect() as db:
+        if is_trainer:
+            coach = db.execute(
+                "SELECT id FROM coaches WHERE id=? AND active=1",
+                (coach_id,)
+            ).fetchone()
+            if not coach:
+                abort(403)
+
+            groups = {
+                row["group_name"] for row in db.execute("""
+                    SELECT group_name FROM coach_groups
+                    WHERE coach_id=? ORDER BY group_name
+                """, (coach_id,)).fetchall()
+            }
+        else:
+            groups = {
+                row["group_name"] for row in db.execute("""
+                    SELECT DISTINCT group_name FROM player_groups
+                    WHERE TRIM(group_name) != ''
+                    UNION
+                    SELECT DISTINCT TRIM(group_name) FROM players
+                    WHERE active=1 AND group_name IS NOT NULL
+                      AND TRIM(group_name) != ''
+                """).fetchall()
+            }
+
+        selected_group = request.values.get("group", "").strip()
+
+        if selected_group and selected_group not in groups:
+            abort(403 if is_trainer else 400)
+
+        if request.method == "POST":
+            action = request.form.get("action", "")
+            schedule_id = request.form.get("schedule_id", "").strip()
+
+            if action == "delete":
+                try:
+                    schedule_id = int(schedule_id)
+                except ValueError:
+                    abort(400)
+
+                existing = db.execute(
+                    "SELECT * FROM training_schedule WHERE id=?",
+                    (schedule_id,)
+                ).fetchone()
+
+                if not existing:
+                    abort(404)
+                if existing["group_name"] not in groups:
+                    abort(403)
+
+                db.execute(
+                    "DELETE FROM training_schedule WHERE id=?",
+                    (schedule_id,)
+                )
+                flash("Termin treningu został usunięty.", "success")
+
+            elif action in ("create", "update"):
+                group_name = request.form.get("group_name", "").strip()
+
+                if group_name not in groups:
+                    abort(403 if is_trainer else 400)
+
+                try:
+                    weekday = int(request.form.get("weekday", ""))
+                    start_time = request.form.get("start_time", "").strip()
+                    end_time = request.form.get("end_time", "").strip()
+
+                    if not 0 <= weekday <= 6:
+                        raise ValueError("Wybierz prawidłowy dzień tygodnia.")
+
+                    start = datetime.strptime(start_time, "%H:%M")
+                    end = datetime.strptime(end_time, "%H:%M")
+
+                    if end <= start:
+                        raise ValueError("Godzina zakończenia musi być późniejsza od rozpoczęcia.")
+
+                    editing_id = None
+                    if action == "update":
+                        try:
+                            editing_id = int(schedule_id)
+                        except ValueError:
+                            abort(400)
+
+                        existing = db.execute(
+                            "SELECT * FROM training_schedule WHERE id=?",
+                            (editing_id,)
+                        ).fetchone()
+
+                        if not existing:
+                            abort(404)
+                        if existing["group_name"] not in groups:
+                            abort(403)
+
+                    overlap = db.execute("""
+                        SELECT id FROM training_schedule
+                        WHERE group_name=? AND weekday=?
+                          AND start_time < ? AND end_time > ?
+                          AND (? IS NULL OR id != ?)
+                        LIMIT 1
+                    """, (
+                        group_name, weekday, end_time, start_time,
+                        editing_id, editing_id
+                    )).fetchone()
+
+                    if overlap:
+                        raise ValueError(
+                            "Ten termin nakłada się na inny trening tej grupy."
+                        )
+
+                    if action == "create":
+                        db.execute("""
+                            INSERT INTO training_schedule
+                                (group_name, weekday, start_time, end_time)
+                            VALUES (?, ?, ?, ?)
+                        """, (group_name, weekday, start_time, end_time))
+                        flash("Termin treningu został dodany.", "success")
+                    else:
+                        db.execute("""
+                            UPDATE training_schedule
+                            SET group_name=?, weekday=?, start_time=?, end_time=?
+                            WHERE id=?
+                        """, (
+                            group_name, weekday, start_time,
+                            end_time, editing_id
+                        ))
+                        flash("Termin treningu został zapisany.", "success")
+
+                except ValueError as e:
+                    flash(str(e), "error")
+                except sqlite3.IntegrityError:
+                    flash("Taki termin już istnieje.", "error")
+            else:
+                abort(400)
+
+            endpoint = "trainer_schedule" if is_trainer else "admin_schedule"
+            return redirect(url_for(
+                endpoint,
+                group=request.form.get("group", "").strip()
+            ))
+
+        if groups:
+            placeholders = ",".join("?" for _ in groups)
+            params = list(sorted(groups))
+            query = f"""
+                SELECT * FROM training_schedule
+                WHERE group_name IN ({placeholders})
+            """
+            if selected_group:
+                query += " AND group_name=?"
+                params.append(selected_group)
+            query += " ORDER BY weekday, start_time, group_name"
+            schedules = db.execute(query, params).fetchall()
+        else:
+            schedules = []
+
+    return render_template(
+        "schedule.html",
+        is_trainer=is_trainer,
+        groups=sorted(groups),
+        selected_group=selected_group,
+        schedules=schedules,
+        weekdays=WEEKDAYS
+    )
+
+
+@app.route("/harmonogram", methods=["GET", "POST"])
+def admin_schedule():
+    return schedule_page(is_trainer=False)
+
+
+@app.route("/trener/harmonogram", methods=["GET", "POST"])
+def trainer_schedule():
+    return schedule_page(is_trainer=True)
+
+
+@app.route("/trener/frekwencja", methods=["GET", "POST"])
+def trainer_attendance():
+    coach_id = session.get("coach_id")
+    if not coach_id:
+        abort(403)
+
+    today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+    if request.method == "POST":
+        selected_date = request.form.get("date", today).strip()
+        selected_group = request.form.get("group", "").strip()
+    else:
+        selected_date = request.args.get("date", today).strip()
+        selected_group = request.args.get("group", "").strip()
+    selected_session_id = None
+
+    try:
+        training_day = datetime.strptime(selected_date, "%Y-%m-%d").date()
+    except ValueError:
+        abort(400)
+
+    allowed_statuses = {"present", "absent", "excused"}
+
+    with connect() as db:
+        coach = db.execute("""
+            SELECT id FROM coaches WHERE id=? AND active=1
+        """, (coach_id,)).fetchone()
+
+        if not coach:
+            abort(403)
+
+        groups = [
+            row["group_name"] for row in db.execute("""
+                SELECT group_name FROM coach_groups
+                WHERE coach_id=? ORDER BY group_name
+            """, (coach_id,)).fetchall()
+        ]
+
+        if selected_group and selected_group not in groups:
+            abort(403)
+
+        if request.method == "POST":
+            action = request.form.get("action", "")
+
+            if not selected_group:
+                abort(400)
+
+            if action == "create_session":
+                try:
+                    schedule_id = int(request.form.get("schedule_id", ""))
+                except ValueError:
+                    abort(400)
+
+                schedule = db.execute("""
+                    SELECT * FROM training_schedule
+                    WHERE id=? AND group_name=?
+                """, (schedule_id, selected_group)).fetchone()
+
+                if not schedule:
+                    abort(403)
+
+                if schedule["weekday"] != training_day.weekday():
+                    abort(400)
+
+                try:
+                    cursor = db.execute("""
+                        INSERT INTO training_sessions
+                            (schedule_id, group_name, training_date,
+                             start_time, end_time, created_by_coach_id)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                    """, (
+                        schedule_id, selected_group, selected_date,
+                        schedule["start_time"], schedule["end_time"],
+                        coach_id
+                    ))
+                    selected_session_id = cursor.lastrowid
+                    flash("Trening został utworzony.", "success")
+                except sqlite3.IntegrityError:
+                    flash("Trening dla tego terminu i daty już istnieje.", "error")
+
+            elif action in ("save_attendance", "cancel_session", "add_guest"):
+                try:
+                    selected_session_id = int(
+                        request.form.get("session_id", "")
+                    )
+                except ValueError:
+                    abort(400)
+
+                training = db.execute("""
+                    SELECT * FROM training_sessions
+                    WHERE id=? AND group_name=?
+                """, (selected_session_id, selected_group)).fetchone()
+
+                if not training:
+                    abort(404)
+
+                if training["training_date"] != selected_date:
+                    abort(400)
+
+                if action == "cancel_session":
+                    db.execute("""
+                        UPDATE training_sessions
+                        SET status='cancelled', updated_at=CURRENT_TIMESTAMP
+                        WHERE id=?
+                    """, (selected_session_id,))
+                    flash("Trening został oznaczony jako odwołany.", "success")
+
+                elif action == "save_attendance":
+                    if training["status"] == "cancelled":
+                        abort(400)
+
+                    players = db.execute("""
+                        SELECT p.id
+                        FROM players p
+                        JOIN player_groups pg ON pg.player_id=p.id
+                        WHERE pg.group_name=? AND p.active=1
+                    """, (selected_group,)).fetchall()
+
+                    attendance_data = []
+
+                    for player in players:
+                        player_id = player["id"]
+                        status = request.form.get(
+                            f"status_{player_id}", ""
+                        ).strip()
+
+                        if not status:
+                            abort(400, description=(
+                                "Zaznacz status obecności każdego zawodnika."
+                            ))
+
+                        if status not in allowed_statuses:
+                            abort(400)
+
+                        attendance_data.append((player_id, status))
+
+                    for player_id, status in attendance_data:
+                        db.execute("""
+                            INSERT INTO training_attendance
+                                (session_id, player_id, status, is_guest)
+                            VALUES (?, ?, ?, 0)
+                            ON CONFLICT(session_id, player_id)
+                            DO UPDATE SET
+                                status=excluded.status,
+                                is_guest=0,
+                                updated_at=CURRENT_TIMESTAMP
+                        """, (selected_session_id, player_id, status))
+
+                    flash("Frekwencja została zapisana.", "success")
+
+                elif action == "add_guest":
+                    if training["status"] == "cancelled":
+                        abort(400)
+
+                    try:
+                        player_id = int(request.form.get("player_id", ""))
+                    except ValueError:
+                        abort(400)
+
+                    status = request.form.get("guest_status", "").strip()
+                    if status not in allowed_statuses:
+                        abort(400)
+
+                    guest = db.execute("""
+                        SELECT id FROM players
+                        WHERE id=? AND active=1
+                    """, (player_id,)).fetchone()
+
+                    if not guest:
+                        abort(404)
+
+                    member = db.execute("""
+                        SELECT 1 FROM player_groups
+                        WHERE player_id=? AND group_name=?
+                    """, (player_id, selected_group)).fetchone()
+
+                    if member:
+                        abort(400)
+
+                    db.execute("""
+                        INSERT INTO training_attendance
+                            (session_id, player_id, status, is_guest)
+                        VALUES (?, ?, ?, 1)
+                        ON CONFLICT(session_id, player_id)
+                        DO UPDATE SET
+                            status=excluded.status,
+                            is_guest=1,
+                            updated_at=CURRENT_TIMESTAMP
+                    """, (selected_session_id, player_id, status))
+
+                    flash("Gość został dopisany do treningu.", "success")
+
+            else:
+                abort(400)
+
+            return redirect(url_for(
+                "trainer_attendance",
+                group=selected_group,
+                date=selected_date,
+                session_id=selected_session_id
+            ))
+
+        schedules = db.execute("""
+            SELECT * FROM training_schedule
+            WHERE group_name=? AND weekday=?
+            ORDER BY start_time
+        """, (selected_group, training_day.weekday())).fetchall() if selected_group else []
+
+        sessions = db.execute("""
+            SELECT * FROM training_sessions
+            WHERE group_name=? AND training_date=?
+            ORDER BY start_time
+        """, (selected_group, selected_date)).fetchall() if selected_group else []
+
+        # Widok tygodniowy: poniedzialek - niedziela.
+        week_start = training_day - timedelta(days=training_day.weekday())
+        week_end = week_start + timedelta(days=6)
+
+        weekly_days = []
+
+        if selected_group:
+            all_schedules = db.execute("""
+                SELECT * FROM training_schedule
+                WHERE group_name=?
+                ORDER BY weekday, start_time
+            """, (selected_group,)).fetchall()
+
+            week_sessions = db.execute("""
+                SELECT * FROM training_sessions
+                WHERE group_name=? AND training_date BETWEEN ? AND ?
+                ORDER BY training_date, start_time
+            """, (
+                selected_group,
+                week_start.isoformat(),
+                week_end.isoformat()
+            )).fetchall()
+
+            for offset in range(7):
+                day = week_start + timedelta(days=offset)
+                weekly_days.append({
+                    "date": day.isoformat(),
+                    "weekday": day.weekday(),
+                    "label": WEEKDAYS[day.weekday()],
+                    "schedules": [
+                        item for item in all_schedules
+                        if item["weekday"] == day.weekday()
+                    ],
+                    "sessions": [
+                        item for item in week_sessions
+                        if item["training_date"] == day.isoformat()
+                    ]
+                })
+
+        if request.method == "GET":
+            raw_session_id = request.args.get("session_id", "").strip()
+            if raw_session_id:
+                try:
+                    selected_session_id = int(raw_session_id)
+                except ValueError:
+                    abort(400)
+            elif sessions:
+                selected_session_id = sessions[0]["id"]
+
+        selected_session = None
+        attendance_players = []
+        guest_players = []
+        other_players = []
+
+        if selected_session_id is not None:
+            selected_session = db.execute("""
+                SELECT * FROM training_sessions
+                WHERE id=? AND group_name=? AND training_date=?
+            """, (
+                selected_session_id, selected_group, selected_date
+            )).fetchone()
+
+            if not selected_session:
+                abort(404)
+
+            attendance_players = db.execute("""
+                SELECT p.id, p.first_name, p.last_name, ta.status
+                FROM players p
+                JOIN player_groups pg ON pg.player_id=p.id
+                LEFT JOIN training_attendance ta
+                    ON ta.player_id=p.id AND ta.session_id=?
+                WHERE pg.group_name=? AND p.active=1
+                ORDER BY p.last_name, p.first_name
+            """, (selected_session_id, selected_group)).fetchall()
+
+            guest_players = db.execute("""
+                SELECT p.id, p.first_name, p.last_name, ta.status
+                FROM training_attendance ta
+                JOIN players p ON p.id=ta.player_id
+                WHERE ta.session_id=? AND ta.is_guest=1
+                ORDER BY p.last_name, p.first_name
+            """, (selected_session_id,)).fetchall()
+
+            if selected_session["status"] != "cancelled":
+                other_players = db.execute("""
+                    SELECT p.id, p.first_name, p.last_name
+                    FROM players p
+                    WHERE p.active=1
+                      AND NOT EXISTS (
+                          SELECT 1 FROM player_groups pg
+                          WHERE pg.player_id=p.id AND pg.group_name=?
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM training_attendance ta
+                          WHERE ta.session_id=? AND ta.player_id=p.id
+                      )
+                    ORDER BY p.last_name, p.first_name
+                """, (selected_group, selected_session_id)).fetchall()
+
+    return render_template(
+        "trainer_attendance.html",
+        weekdays=WEEKDAYS,
+        groups=groups,
+        selected_group=selected_group,
+        selected_date=selected_date,
+        schedules=schedules,
+        sessions=sessions,
+        week_start=week_start.isoformat(),
+        week_end=week_end.isoformat(),
+        previous_week=(week_start - timedelta(days=7)).isoformat(),
+        next_week=(week_start + timedelta(days=7)).isoformat(),
+        weekly_days=weekly_days,
+        selected_session=selected_session,
+        attendance_players=attendance_players,
+        guest_players=guest_players,
+        other_players=other_players
+    )
+
+
+@app.route("/")
+def dashboard():
+    init_db()
+    current_month = datetime.now().strftime("%Y-%m")
+
+    with connect() as db:
+        # Nalicz brakujące składki do bieżącego miesiąca.
+        eligible = db.execute("""
+            SELECT id, created_at, monthly_fee
+            FROM players
+            WHERE active=1 AND fee_exempt=0
+        """).fetchall()
+
+        for player in eligible:
+            month = (player["created_at"] or
+                     datetime.now().isoformat())[:7]
+
+            while month <= current_month:
+                ensure_monthly_charge(db, player["id"], month)
+
+                year, number = map(int, month.split("-"))
+                if number == 12:
+                    month = f"{year + 1:04d}-01"
+                else:
+                    month = f"{year:04d}-{number + 1:02d}"
+
+        count = db.execute("""
+            SELECT COUNT(*) FROM players WHERE active=1
+        """).fetchone()[0]
+
+        groups = db.execute("""
+            SELECT COUNT(DISTINCT group_name) FROM players
+            WHERE active=1 AND group_name IS NOT NULL AND group_name != ''
+        """).fetchone()[0]
+
+        payments_month = db.execute("""
+            SELECT COALESCE(SUM(amount), 0)
+            FROM payments
+            WHERE substr(payment_date, 1, 7)=?
+        """, (current_month,)).fetchone()[0]
+
+        # Wpłaty rodzinne liczymy jako jedną transakcję,
+        # a nie jako kilka technicznych wpłat dziecięcych.
+        payments_count = db.execute("""
+            SELECT
+                (
+                    SELECT COUNT(*)
+                    FROM payments p
+                    WHERE substr(p.payment_date, 1, 7)=?
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM family_payment_parts fpp
+                          WHERE fpp.payment_id=p.id
+                      )
+                )
+                +
+                (
+                    SELECT COUNT(*)
+                    FROM family_payments fp
+                    WHERE substr(fp.payment_date, 1, 7)=?
+                )
+        """, (current_month, current_month)).fetchone()[0]
+
+        # Ostatnia wpłata może być indywidualna albo rodzinna.
+        last_payment = db.execute("""
+            SELECT payment_date, amount
+            FROM (
+                SELECT p.payment_date, p.amount,
+                       p.id AS sort_id, 0 AS payment_type
+                FROM payments p
+                WHERE substr(p.payment_date, 1, 7)=?
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM family_payment_parts fpp
+                      WHERE fpp.payment_id=p.id
+                  )
+
+                UNION ALL
+
+                SELECT fp.payment_date, fp.amount,
+                       fp.id AS sort_id, 1 AS payment_type
+                FROM family_payments fp
+                WHERE substr(fp.payment_date, 1, 7)=?
+            )
+            ORDER BY payment_date DESC, payment_type DESC, sort_id DESC
+            LIMIT 1
+        """, (current_month, current_month)).fetchone()
+
+        current_charges = db.execute("""
+            SELECT mc.amount,
+                   COALESCE(SUM(pa.amount), 0) AS paid
+            FROM monthly_charges mc
+            JOIN players p ON p.id=mc.player_id
+            LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
+            WHERE mc.month=? AND p.active=1
+              AND p.fee_exempt=0 AND p.monthly_fee>0
+            GROUP BY mc.id
+        """, (current_month,)).fetchall()
+
+        paid_current = sum(
+            1 for c in current_charges
+            if c["paid"] >= c["amount"]
+        )
+
+        due_rows = db.execute("""
+            SELECT p.id, p.first_name, p.last_name,
+                   mc.month, mc.amount,
+                   COALESCE((
+                       SELECT SUM(pa.amount)
+                       FROM payment_allocations pa
+                       WHERE pa.charge_id=mc.id
+                   ), 0) AS paid
+            FROM players p
+            JOIN monthly_charges mc ON mc.player_id=p.id
+            WHERE p.active=1 AND p.fee_exempt=0
+              AND p.monthly_fee>0 AND mc.month<=?
+            ORDER BY p.last_name, p.first_name, mc.month
+        """, (current_month,)).fetchall()
+
+        arrears_map = {}
+        arrears_total = 0
+
+        for r in due_rows:
+            remaining = max(0, int(r["amount"]) - int(r["paid"]))
+            if remaining <= 0:
+                continue
+
+            pid = r["id"]
+            if pid not in arrears_map:
+                arrears_map[pid] = {
+                    "first_name": r["first_name"],
+                    "last_name": r["last_name"],
+                    "arrears": 0,
+                    "months": []
+                }
+
+            arrears_map[pid]["arrears"] += remaining
+            arrears_map[pid]["months"].append(r["month"])
+            arrears_total += remaining
+
+        arrears_list = sorted(
+            arrears_map.values(),
+            key=lambda p: (p["last_name"], p["first_name"])
+        )
+
+        recent = db.execute("""
+            SELECT * FROM players ORDER BY id DESC LIMIT 5
+        """).fetchall()
+
+    return render_template(
+        "dashboard.html",
+        players=count,
+        groups=groups,
+        recent=recent,
+        payments_month=payments_month,
+        payments_count=payments_count,
+        last_payment=last_payment,
+        arrears_total=arrears_total,
+        paid_current=paid_current,
+        arrears_count=len(arrears_list),
+        arrears_list=arrears_list,
+        current_month=current_month
+    )
+
+@app.route("/monthly-report")
+def monthly_report():
+    init_db()
+    current_month = datetime.now().strftime("%Y-%m")
+
+    # Lista 25 miesięcy: 12 wstecz, bieżący i 12 do przodu.
+    year, number = map(int, current_month.split("-"))
+    base_index = year * 12 + number - 1
+    month_options = []
+
+    for offset in range(-12, 13):
+        y, m = divmod(base_index + offset, 12)
+        month_value = f"{y:04d}-{m + 1:02d}"
+        month_options.append({
+            "value": month_value,
+            "label": f"{m + 1:02d}.{y}"
+        })
+
+    selected_month = request.args.get("month", current_month)
+    allowed_months = [item["value"] for item in month_options]
+
+    if selected_month not in allowed_months:
+        selected_month = current_month
+
+    with connect() as db:
+        # Uzupełnij naliczenia do wybranego miesiąca.
+        eligible = db.execute("""
+            SELECT id, created_at, monthly_fee
+            FROM players
+            WHERE active=1 AND fee_exempt=0
+        """).fetchall()
+
+        for player in eligible:
+            month = (player["created_at"] or
+                     datetime.now().isoformat())[:7]
+
+            while month <= selected_month:
+                ensure_monthly_charge(db, player["id"], month)
+
+                y, m = map(int, month.split("-"))
+                if m == 12:
+                    month = f"{y + 1:04d}-01"
+                else:
+                    month = f"{y:04d}-{m + 1:02d}"
+
+        rows = db.execute("""
+            SELECT mc.id, mc.player_id,
+                   p.first_name, p.last_name,
+                   mc.amount,
+                   COALESCE(SUM(pa.amount), 0) AS paid
+            FROM monthly_charges mc
+            JOIN players p ON p.id=mc.player_id
+            LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
+            WHERE mc.month=?
+              AND p.active=1
+              AND p.fee_exempt=0
+              AND p.monthly_fee>0
+            GROUP BY mc.id
+            ORDER BY p.last_name, p.first_name
+        """, (selected_month,)).fetchall()
+
+        received = db.execute("""
+            SELECT COALESCE(SUM(amount), 0)
+            FROM payments
+            WHERE substr(payment_date, 1, 7)=?
+        """, (selected_month,)).fetchone()[0]
+
+    required = sum(int(row["amount"]) for row in rows)
+    allocated = sum(int(row["paid"]) for row in rows)
+    arrears_list = []
+
+    for row in rows:
+        remaining = max(0, int(row["amount"]) - int(row["paid"]))
+        if remaining > 0:
+            arrears_list.append({
+                "first_name": row["first_name"],
+                "last_name": row["last_name"],
+                "amount": remaining
+            })
+
+    arrears = sum(item["amount"] for item in arrears_list)
+
+    return render_template(
+        "monthly_report.html",
+        month_options=month_options,
+        selected_month=selected_month,
+        current_month=current_month,
+        required=required,
+        received=int(received or 0),
+        allocated=allocated,
+        arrears=arrears,
+        arrears_list=arrears_list
+    )
+
+
+
+@app.route("/unpaid-fees")
+def unpaid_fees():
+    init_db()
+    current_month = datetime.now().strftime("%Y-%m")
+
+    year, number = map(int, current_month.split("-"))
+    base_index = year * 12 + number - 1
+    month_options = []
+
+    for offset in range(-12, 13):
+        y, m = divmod(base_index + offset, 12)
+        month_value = f"{y:04d}-{m + 1:02d}"
+        month_options.append({
+            "value": month_value,
+            "label": f"{m + 1:02d}.{y}"
+        })
+
+    selected_month = request.args.get("month", current_month)
+    selected_group = request.args.get("group", "").strip()
+    allowed_months = [item["value"] for item in month_options]
+
+    if selected_month not in allowed_months:
+        selected_month = current_month
+
+    with connect() as db:
+        groups = db.execute("""
+            SELECT DISTINCT group_name
+            FROM players
+            WHERE active=1
+              AND group_name IS NOT NULL
+              AND TRIM(group_name) != ''
+            ORDER BY group_name
+        """).fetchall()
+
+        group_options = [row["group_name"] for row in groups]
+
+        if selected_group not in group_options:
+            selected_group = ""
+
+        # Dla bieżącego i przyszłych miesięcy aktualizujemy
+        # wyłącznie naliczenia bez przypisanych wpłat.
+        if selected_month >= current_month:
+            eligible = db.execute("""
+                SELECT id
+                FROM players
+                WHERE active=1
+                  AND fee_exempt=0
+                  AND monthly_fee>0
+                  AND substr(created_at, 1, 7)<=?
+            """, (selected_month,)).fetchall()
+
+            for player in eligible:
+                ensure_monthly_charge(db, player["id"], selected_month)
+
+        rows = db.execute("""
+            SELECT p.id, p.first_name, p.last_name, p.group_name,
+                   mc.amount AS required,
+                   COALESCE(SUM(pa.amount), 0) AS paid
+            FROM players p
+            JOIN monthly_charges mc
+                ON mc.player_id=p.id AND mc.month=?
+            LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
+            WHERE p.active=1
+              AND p.fee_exempt=0
+              AND p.monthly_fee>0
+              AND substr(p.created_at, 1, 7)<=?
+              AND (? = '' OR p.group_name = ?)
+            GROUP BY p.id, mc.id
+            ORDER BY p.last_name, p.first_name
+        """, (selected_month, selected_month, selected_group, selected_group)).fetchall()
+
+    players_with_arrears = []
+    required_total = 0
+    paid_total = 0
+    arrears_total = 0
+
+    for row in rows:
+        required = int(row["required"] or 0)
+        paid = int(row["paid"] or 0)
+        remaining = max(0, required - paid)
+
+        required_total += required
+        paid_total += min(paid, required)
+        arrears_total += remaining
+
+        if remaining > 0:
+            players_with_arrears.append({
+                "id": row["id"],
+                "first_name": row["first_name"],
+                "last_name": row["last_name"],
+                "group_name": row["group_name"],
+                "required": required,
+                "paid": paid,
+                "remaining": remaining
+            })
+
+    return render_template(
+        "unpaid_fees.html",
+        month_options=month_options,
+        selected_month=selected_month,
+        group_options=group_options,
+        selected_group=selected_group,
+        required_total=required_total,
+        paid_total=paid_total,
+        arrears_total=arrears_total,
+        arrears_count=len(players_with_arrears),
+        players=players_with_arrears
+    )
+
+@app.route("/families", methods=["GET", "POST"])
+def families():
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        third_fee = request.form.get("third_child_fee", "4000")
+
+        if not name:
+            flash("Podaj nazwę rodziny.", "error")
+            return redirect(url_for("families"))
+
+        if third_fee not in ("0", "4000"):
+            flash("Nieprawidłowa stawka trzeciego dziecka.", "error")
+            return redirect(url_for("families"))
+
+        with connect() as db:
+            db.execute("""
+                INSERT INTO families (name, third_child_fee, created_at)
+                VALUES (?, ?, ?)
+            """, (name, int(third_fee), datetime.now().isoformat(timespec="seconds")))
+
+        flash("Rodzina została utworzona.", "success")
+        return redirect(url_for("families"))
+
+    with connect() as db:
+        family_rows = db.execute("""
+            SELECT f.*,
+                   COUNT(fm.player_id) AS member_count,
+                   EXISTS(
+                       SELECT 1 FROM family_memberships h
+                       WHERE h.family_id=f.id
+                   ) AS has_membership_history,
+                   EXISTS(
+                       SELECT 1 FROM family_payments fp
+                       WHERE fp.family_id=f.id
+                   ) AS has_payments,
+                   EXISTS(
+                       SELECT 1 FROM family_memberships future
+                       WHERE future.family_id=f.id
+                         AND (future.valid_to IS NULL OR future.valid_to >= ?)
+                   ) AS has_current_or_future_members
+            FROM families f
+            LEFT JOIN family_memberships fm
+                ON fm.family_id = f.id AND fm.valid_to IS NULL
+            WHERE f.archived_at IS NULL
+            GROUP BY f.id
+            ORDER BY f.name
+        """, (datetime.now().date().isoformat(),)).fetchall()
+
+        archived_family_rows = db.execute("""
+            SELECT f.*,
+                   EXISTS(
+                       SELECT 1 FROM family_memberships h
+                       WHERE h.family_id=f.id
+                   ) AS has_membership_history,
+                   EXISTS(
+                       SELECT 1 FROM family_payments fp
+                       WHERE fp.family_id=f.id
+                   ) AS has_payments
+            FROM families f
+            WHERE f.archived_at IS NOT NULL
+            ORDER BY f.name
+        """).fetchall()
+
+        members = db.execute("""
+            SELECT fm.family_id, fm.position, fm.valid_from,
+                   p.id, p.first_name, p.last_name, p.active,
+                   p.contract_signed, p.group_name
+            FROM family_memberships fm
+            JOIN players p ON p.id = fm.player_id
+            WHERE fm.valid_to IS NULL
+            ORDER BY fm.family_id, fm.position
+        """).fetchall()
+
+        all_players = db.execute("""
+            SELECT p.id, p.first_name, p.last_name, p.group_name,
+                   p.active, p.contract_signed,
+                   fm.family_id AS assigned_family_id,
+                   fm.position AS family_position
+            FROM players p
+            LEFT JOIN family_memberships fm
+                ON fm.player_id = p.id AND fm.valid_to IS NULL
+            ORDER BY p.last_name, p.first_name
+        """).fetchall()
+
+        family_payments = db.execute("""
+            SELECT fp.*,
+                   COALESCE(
+                       GROUP_CONCAT(
+                           p.first_name || ' ' || p.last_name || ': ' ||
+                           printf('%.2f', fpp.amount / 100.0) || ' zł',
+                           '; '
+                       ),
+                       ''
+                   ) AS distribution
+            FROM family_payments fp
+            LEFT JOIN family_payment_parts fpp
+                ON fpp.family_payment_id = fp.id
+            LEFT JOIN players p ON p.id = fpp.player_id
+            GROUP BY fp.id
+            ORDER BY fp.payment_date DESC, fp.id DESC
+        """).fetchall()
+
+    return render_template(
+        "families.html",
+        families=family_rows,
+        archived_families=archived_family_rows,
+        members=members,
+        all_players=all_players,
+        family_payments=family_payments,
+        today=datetime.now().date().isoformat()
+    )
+
+
+@app.route("/families/<int:family_id>/edit", methods=["POST"])
+def family_edit(family_id):
+    name = request.form.get("name", "").strip()
+    third_fee = request.form.get("third_child_fee", "")
+
+    if not name:
+        flash("Nazwa rodziny nie może być pusta.", "error")
+        return redirect(url_for("families"))
+
+    if third_fee not in ("0", "4000"):
+        flash("Nieprawidłowa stawka trzeciego dziecka.", "error")
+        return redirect(url_for("families"))
+
+    try:
+        with connect() as db:
+            family = db.execute(
+                "SELECT id, archived_at FROM families WHERE id=?",
+                (family_id,)
+            ).fetchone()
+
+            if not family or family["archived_at"]:
+                raise ValueError("Nie znaleziono aktywnej rodziny.")
+
+            duplicate = db.execute("""
+                SELECT id FROM families
+                WHERE lower(name)=lower(?) AND id!=?
+            """, (name, family_id)).fetchone()
+
+            if duplicate:
+                raise ValueError("Rodzina o takiej nazwie już istnieje.")
+
+            db.execute("""
+                UPDATE families
+                SET name=?, third_child_fee=?
+                WHERE id=?
+            """, (name, int(third_fee), family_id))
+
+        flash("Dane rodziny zostały zaktualizowane.", "success")
+    except ValueError as e:
+        flash(str(e), "error")
+    except Exception as e:
+        flash(f"Nie udało się edytować rodziny: {e}", "error")
+
+    return redirect(url_for("families"))
+
+
+@app.route("/families/<int:family_id>/delete", methods=["POST"])
+def family_delete(family_id):
+    try:
+        with connect() as db:
+            family = db.execute(
+                "SELECT id, archived_at FROM families WHERE id=?",
+                (family_id,)
+            ).fetchone()
+
+            if not family or family["archived_at"]:
+                raise ValueError("Nie znaleziono aktywnej rodziny.")
+
+            has_memberships = db.execute("""
+                SELECT 1 FROM family_memberships
+                WHERE family_id=? LIMIT 1
+            """, (family_id,)).fetchone()
+
+            has_legacy_members = db.execute("""
+                SELECT 1 FROM family_members
+                WHERE family_id=? LIMIT 1
+            """, (family_id,)).fetchone()
+
+            has_payments = db.execute("""
+                SELECT 1 FROM family_payments
+                WHERE family_id=? LIMIT 1
+            """, (family_id,)).fetchone()
+
+            if has_memberships or has_legacy_members or has_payments:
+                raise ValueError(
+                    "Nie można usunąć rodziny z historią przypisań lub wpłat. "
+                    "Taką rodzinę można zarchiwizować."
+                )
+
+            db.execute("DELETE FROM families WHERE id=?", (family_id,))
+
+        flash("Pusta rodzina została usunięta.", "success")
+    except ValueError as e:
+        flash(str(e), "error")
+    except Exception as e:
+        flash(f"Nie udało się usunąć rodziny: {e}", "error")
+
+    return redirect(url_for("families"))
+
+
+@app.route("/families/<int:family_id>/archive", methods=["POST"])
+def family_archive(family_id):
+    try:
+        today = datetime.now().date().isoformat()
+
+        with connect() as db:
+            family = db.execute(
+                "SELECT id, archived_at FROM families WHERE id=?",
+                (family_id,)
+            ).fetchone()
+
+            if not family or family["archived_at"]:
+                raise ValueError("Nie znaleziono aktywnej rodziny.")
+
+            future_members = db.execute("""
+                SELECT 1 FROM family_memberships
+                WHERE family_id=?
+                  AND (valid_to IS NULL OR valid_to >= ?)
+                LIMIT 1
+            """, (family_id, today)).fetchone()
+
+            if future_members:
+                raise ValueError(
+                    "Najpierw usuń lub zakończ aktualne i przyszłe przypisania "
+                    "zawodników. Zmiany składu obowiązują od następnego miesiąca."
+                )
+
+            db.execute("""
+                UPDATE families
+                SET archived_at=?
+                WHERE id=?
+            """, (datetime.now().isoformat(timespec="seconds"), family_id))
+
+        flash("Rodzina została zarchiwizowana. Jej historia pozostała w bazie.", "success")
+    except ValueError as e:
+        flash(str(e), "error")
+    except Exception as e:
+        flash(f"Nie udało się zarchiwizować rodziny: {e}", "error")
+
+    return redirect(url_for("families"))
+
+
+@app.route("/families/<int:family_id>/restore", methods=["POST"])
+def family_restore(family_id):
+    try:
+        with connect() as db:
+            family = db.execute(
+                "SELECT id, archived_at FROM families WHERE id=?",
+                (family_id,)
+            ).fetchone()
+
+            if not family or not family["archived_at"]:
+                raise ValueError("Nie znaleziono zarchiwizowanej rodziny.")
+
+            db.execute("""
+                UPDATE families
+                SET archived_at=NULL
+                WHERE id=?
+            """, (family_id,))
+
+        flash("Rodzina została przywrócona.", "success")
+    except ValueError as e:
+        flash(str(e), "error")
+    except Exception as e:
+        flash(f"Nie udało się przywrócić rodziny: {e}", "error")
+
+    return redirect(url_for("families"))
+
+
+@app.route("/families/<int:family_id>/members", methods=["POST"])
+def family_members_save(family_id):
+    raw_ids = request.form.getlist("player_ids")
+
+    try:
+        player_ids = [int(value) for value in raw_ids]
+
+        if len(player_ids) != len(set(player_ids)):
+            raise ValueError("Zawodnik został wybrany więcej niż raz.")
+
+        positions = {}
+        for player_id in player_ids:
+            position = int(request.form.get(f"position_{player_id}", ""))
+            if position < 1:
+                raise ValueError("Kolejność musi być większa od zera.")
+            positions[player_id] = position
+
+        if sorted(positions.values()) != list(range(1, len(player_ids) + 1)):
+            raise ValueError("Kolejność musi wynosić 1, 2, 3 itd., bez powtórzeń.")
+
+        today = datetime.now().date()
+        next_month = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
+        valid_from = next_month.isoformat()
+        valid_to = (next_month - timedelta(days=1)).isoformat()
+
+        with connect() as db:
+            family = db.execute(
+                "SELECT id, archived_at FROM families WHERE id=?",
+                (family_id,)
+            ).fetchone()
+
+            if not family:
+                raise ValueError("Nie znaleziono wybranej rodziny.")
+            if family["archived_at"]:
+                raise ValueError("Nie można zmieniać składu zarchiwizowanej rodziny.")
+
+            if player_ids:
+                placeholders = ",".join("?" for _ in player_ids)
+
+                found = db.execute(
+                    f"SELECT id FROM players WHERE id IN ({placeholders})",
+                    player_ids
+                ).fetchall()
+
+                if len(found) != len(player_ids):
+                    raise ValueError("Nie znaleziono jednego z wybranych zawodników.")
+
+                other_family = db.execute(
+                    f"""
+                    SELECT p.first_name, p.last_name, f.name
+                    FROM family_memberships fm
+                    JOIN players p ON p.id=fm.player_id
+                    JOIN families f ON f.id=fm.family_id
+                    WHERE fm.family_id != ?
+                      AND fm.player_id IN ({placeholders})
+                      AND fm.valid_from <= ?
+                      AND (fm.valid_to IS NULL OR fm.valid_to >= ?)
+                    LIMIT 1
+                    """,
+                    [family_id] + player_ids + [valid_from, valid_from]
+                ).fetchone()
+
+                if other_family:
+                    raise ValueError(
+                        f"{other_family['first_name']} {other_family['last_name']} "
+                        f"jest już przypisany do rodziny „{other_family['name']}”. "
+                        "Najpierw zaplanuj usunięcie go z tamtej rodziny."
+                    )
+
+            # Sprawdzamy skład, który będzie obowiązywał od następnego miesiąca.
+            planned_rows = db.execute("""
+                SELECT player_id, position
+                FROM family_memberships
+                WHERE family_id=?
+                  AND valid_from <= ?
+                  AND (valid_to IS NULL OR valid_to >= ?)
+            """, (family_id, valid_from, valid_from)).fetchall()
+
+            planned = {row["player_id"]: row["position"] for row in planned_rows}
+
+            if planned == positions:
+                flash("Skład rodziny bez zmian. Historia nie została zmodyfikowana.", "success")
+                return redirect(url_for("families"))
+
+            # Pobieramy skład obowiązujący dzisiaj.
+            current_rows = db.execute("""
+                SELECT id, player_id, position
+                FROM family_memberships
+                WHERE family_id=?
+                  AND valid_from <= ?
+                  AND (valid_to IS NULL OR valid_to >= ?)
+            """, (family_id, today.isoformat(), today.isoformat())).fetchall()
+
+            current = {
+                row["player_id"]: row
+                for row in current_rows
+            }
+
+            # Usuwamy wyłącznie przyszłe plany tej rodziny.
+            db.execute("""
+                DELETE FROM family_memberships
+                WHERE family_id=? AND valid_from > ?
+            """, (family_id, today.isoformat()))
+
+            # Zachowujemy dotychczasową historię do końca bieżącego miesiąca.
+            for player_id, row in current.items():
+                if positions.get(player_id) == row["position"]:
+                    # Ten sam zawodnik na tej samej pozycji pozostaje w rodzinie.
+                    db.execute("""
+                        UPDATE family_memberships
+                        SET valid_to=NULL
+                        WHERE id=?
+                    """, (row["id"],))
+                else:
+                    # Usunięcie lub zmiana kolejności od następnego miesiąca.
+                    db.execute("""
+                        UPDATE family_memberships
+                        SET valid_to=?
+                        WHERE id=?
+                    """, (valid_to, row["id"]))
+
+            # Dodajemy tylko nowe przypisania lub zmienione pozycje.
+            for player_id, position in positions.items():
+                old = current.get(player_id)
+
+                if old is not None and old["position"] == position:
+                    continue
+
+                db.execute("""
+                    INSERT INTO family_memberships
+                    (family_id, player_id, position, valid_from)
+                    VALUES (?, ?, ?, ?)
+                """, (family_id, player_id, position, valid_from))
+
+        flash(
+            f"Skład rodziny zapisany. Nowy skład obowiązuje od {valid_from}. "
+            "Historia wcześniejszych przypisań została zachowana.",
+            "success"
+        )
+
+    except ValueError as e:
+        flash(str(e), "error")
+    except Exception as e:
+        flash(f"Nie udało się zapisać składu rodziny: {e}", "error")
+
+    return redirect(url_for("families"))
+
+
+@app.route("/families/<int:family_id>/payments/new", methods=["POST"])
+def family_payment_new(family_id):
+    try:
+        raw_amount = request.form.get("amount", "").strip().replace(",", ".")
+        amount_decimal = Decimal(raw_amount) * 100
+
+        if not amount_decimal.is_finite():
+            raise ValueError("Nieprawidłowa kwota.")
+
+        if amount_decimal != amount_decimal.to_integral_value():
+            raise ValueError("Kwota może mieć maksymalnie dwa miejsca po przecinku.")
+
+        amount = int(amount_decimal)
+        if amount <= 0:
+            raise ValueError("Kwota wpłaty musi być większa od zera.")
+
+        payment_date = request.form.get("payment_date", "").strip()
+        parsed_date = datetime.strptime(payment_date, "%Y-%m-%d").date()
+
+        if parsed_date > datetime.now().date():
+            raise ValueError("Data wpłaty nie może być datą przyszłą.")
+
+        payment_month = parsed_date.strftime("%Y-%m")
+        description = request.form.get("description", "").strip()
+
+        def next_month(month):
+            year, number = map(int, month.split("-"))
+            if number == 12:
+                return f"{year + 1:04d}-01"
+            return f"{year:04d}-{number + 1:02d}"
+
+        def previous_month(month):
+            year, number = map(int, month.split("-"))
+            if number == 1:
+                return f"{year - 1:04d}-12"
+            return f"{year:04d}-{number - 1:02d}"
+
+        with connect() as db:
+            family = db.execute("""
+                SELECT id, name, archived_at
+                FROM families
+                WHERE id=?
+            """, (family_id,)).fetchone()
+
+            if not family:
+                raise ValueError("Nie znaleziono rodziny.")
+            if family["archived_at"]:
+                raise ValueError("Nie można przyjmować wpłat na zarchiwizowaną rodzinę.")
+
+            rows = db.execute("""
+                SELECT fm.player_id, fm.position,
+                       fm.valid_from, fm.valid_to,
+                       p.first_name, p.last_name,
+                       p.created_at, p.active, p.fee_exempt
+                FROM family_memberships fm
+                JOIN players p ON p.id=fm.player_id
+                WHERE fm.family_id=?
+                  AND p.active=1
+                  AND p.fee_exempt=0
+                ORDER BY fm.position, fm.player_id
+            """, (family_id,)).fetchall()
+
+            # Zachowujemy wszystkie okresy członkostwa.
+            ranges = {}
+            for row in rows:
+                start = row["valid_from"][:7]
+                if row["valid_from"][8:10] != "01":
+                    start = next_month(start)
+
+                created = (row["created_at"] or "2026-12-01")[:7]
+                start = max(start, created)
+
+                end = row["valid_to"][:7] if row["valid_to"] else None
+
+                if end and start > end:
+                    continue
+
+                ranges.setdefault(row["player_id"], []).append({
+                    "start": start,
+                    "end": end,
+                    "position": row["position"],
+                    "first_name": row["first_name"],
+                    "last_name": row["last_name"]
+                })
+
+            if not ranges:
+                raise ValueError(
+                    "Rodzina nie ma aktywnych zawodników uprawnionych do rozliczenia."
+                )
+
+            def membership_for_month(player_id, month):
+                for item in ranges.get(player_id, []):
+                    if item["start"] <= month and (
+                        item["end"] is None or item["end"] >= month
+                    ):
+                        return item
+                return None
+
+            def get_charge_rows():
+                ids = list(ranges)
+                placeholders = ",".join("?" for _ in ids)
+
+                result = db.execute(f"""
+                    SELECT mc.id, mc.player_id, mc.month, mc.amount,
+                           mc.amount - COALESCE(SUM(pa.amount), 0) AS balance
+                    FROM monthly_charges mc
+                    LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
+                    WHERE mc.player_id IN ({placeholders})
+                    GROUP BY mc.id
+                """, ids).fetchall()
+
+                eligible = []
+                for charge in result:
+                    membership = membership_for_month(
+                        charge["player_id"], charge["month"]
+                    )
+                    if membership:
+                        eligible.append({
+                            "id": charge["id"],
+                            "player_id": charge["player_id"],
+                            "month": charge["month"],
+                            "balance": max(0, int(charge["balance"])),
+                            "position": membership["position"]
+                        })
+
+                return sorted(
+                    eligible,
+                    key=lambda c: (
+                        c["month"], c["position"], c["player_id"]
+                    )
+                )
+
+            first_month = min(
+                item["start"]
+                for player_ranges in ranges.values()
+                for item in player_ranges
+            )
+
+            # Najpierw tworzymy naliczenia od początku członkostwa
+            # do miesiąca wpłaty. Nie obejmujemy okresów sprzed rodziny.
+            generated_until = max(first_month, payment_month)
+            month = first_month
+
+            while month <= generated_until:
+                for player_id in ranges:
+                    if membership_for_month(player_id, month):
+                        ensure_monthly_charge(db, player_id, month)
+                month = next_month(month)
+
+            charges = get_charge_rows()
+            outstanding = sum(c["balance"] for c in charges)
+
+            # Jeżeli wpłata przewyższa zaległości, tworzymy przyszłe
+            # naliczenia w ramach okresów członkostwa.
+            attempts = 0
+
+            while outstanding < amount and attempts < 120:
+                month = next_month(generated_until)
+                generated_until = month
+                attempts += 1
+
+                for player_id in ranges:
+                    if membership_for_month(player_id, month):
+                        ensure_monthly_charge(db, player_id, month)
+
+                charges = get_charge_rows()
+                outstanding = sum(c["balance"] for c in charges)
+
+                # Nie generujemy bez końca miesięcy bez składek.
+                if not any(
+                    membership_for_month(pid, next_month(month))
+                    and monthly_fee_for(db, pid, next_month(month)) > 0
+                    for pid in ranges
+                ):
+                    if outstanding < amount:
+                        break
+
+            # Rozdział globalnie: najstarszy miesiąc, potem kolejność dzieci.
+            remaining = amount
+            allocations_by_player = {}
+            allocations = []
+
+            for charge in charges:
+                if remaining <= 0:
+                    break
+
+                allocated = min(remaining, charge["balance"])
+                if allocated <= 0:
+                    continue
+
+                allocations.append({
+                    "player_id": charge["player_id"],
+                    "charge_id": charge["id"],
+                    "amount": allocated
+                })
+
+                allocations_by_player[charge["player_id"]] = (
+                    allocations_by_player.get(charge["player_id"], 0)
+                    + allocated
+                )
+
+                remaining -= allocated
+
+            if not allocations_by_player:
+                raise ValueError(
+                    "Nie znaleziono składek rodzinnych, do których można przypisać wpłatę."
+                )
+
+            # Nadwyżka pozostaje do wykorzystania w kolejnych miesiącach.
+            # Technicznie przypisujemy ją do pierwszego dziecka z rozliczeniem.
+            first_player_id = next(iter(allocations_by_player))
+            allocations_by_player[first_player_id] += remaining
+
+            cursor = db.execute("""
+                INSERT INTO family_payments
+                (family_id, amount, payment_date, description)
+                VALUES (?, ?, ?, ?)
+            """, (family_id, amount, payment_date, description))
+
+            family_payment_id = cursor.lastrowid
+
+            for player_id, child_amount in allocations_by_player.items():
+                player_description = (
+                    f"Wpłata rodzinna #{family_payment_id} – {family['name']}"
+                )
+                if description:
+                    player_description += f": {description}"
+
+                payment_cursor = db.execute("""
+                    INSERT INTO payments
+                    (player_id, amount, payment_date, description)
+                    VALUES (?, ?, ?, ?)
+                """, (
+                    player_id,
+                    child_amount,
+                    payment_date,
+                    player_description
+                ))
+
+                payment_id = payment_cursor.lastrowid
+
+                db.execute("""
+                    INSERT INTO family_payment_parts
+                    (family_payment_id, payment_id, player_id, amount)
+                    VALUES (?, ?, ?, ?)
+                """, (
+                    family_payment_id,
+                    payment_id,
+                    player_id,
+                    child_amount
+                ))
+
+                for allocation in allocations:
+                    if allocation["player_id"] != player_id:
+                        continue
+
+                    db.execute("""
+                        INSERT INTO payment_allocations
+                        (payment_id, charge_id, amount)
+                        VALUES (?, ?, ?)
+                    """, (
+                        payment_id,
+                        allocation["charge_id"],
+                        allocation["amount"]
+                    ))
+
+            saved_total = sum(allocations_by_player.values())
+            if saved_total != amount:
+                raise ValueError("Błąd kontroli sumy wpłaty rodzinnej.")
+
+        flash(
+            "Wpłata rodzinna została zapisana i rozdzielona na składki dzieci.",
+            "success"
+        )
+
+    except (ValueError, InvalidOperation) as e:
+        flash(str(e), "error")
+    except Exception as e:
+        flash(f"Nie udało się zapisać wpłaty rodzinnej: {e}", "error")
+
+    return redirect(url_for("families"))
+
+
+@app.route("/players")
+def players():
+    search = request.args.get("q", "").strip()
+    with connect() as db:
+        rows = db.execute("""
+            SELECT * FROM players
+            WHERE active=1 AND (
+                first_name LIKE ? OR last_name LIKE ? OR group_name LIKE ?
+            )
+            ORDER BY last_name, first_name
+        """, (f"%{search}%", f"%{search}%", f"%{search}%")).fetchall()
+    return render_template("players.html", players=rows, search=search)
+
+@app.route("/coaches")
+def coaches():
+    search = request.args.get("q", "").strip()
+    show_inactive = request.args.get("inactive") == "1"
+
+    with connect() as db:
+        rows = db.execute("""
+            SELECT c.*,
+                   GROUP_CONCAT(cg.group_name, ', ') AS groups
+            FROM coaches c
+            LEFT JOIN coach_groups cg ON cg.coach_id = c.id
+            WHERE c.active = ?
+              AND (
+                  c.first_name LIKE ?
+                  OR c.last_name LIKE ?
+                  OR c.license_type LIKE ?
+                  OR cg.group_name LIKE ?
+              )
+            GROUP BY c.id
+            ORDER BY c.last_name, c.first_name
+        """, (
+            0 if show_inactive else 1,
+            f"%{search}%", f"%{search}%",
+            f"%{search}%", f"%{search}%"
+        )).fetchall()
+
+    return render_template(
+        "coaches.html",
+        coaches=rows,
+        search=search,
+        show_inactive=show_inactive
+    )
+
+
+
+COACH_LICENSE_TYPES = [
+    "Brak licencji",
+    "UEFA C",
+    "UEFA B",
+    "UEFA A",
+    "UEFA Pro",
+    "UEFA B Youth",
+    "UEFA A Youth",
+    "Inna",
+]
+
+
+def coach_form_data(coach=None):
+    with connect() as db:
+        groups = db.execute("""
+            SELECT DISTINCT group_name
+            FROM players
+            WHERE active=1
+              AND group_name IS NOT NULL
+              AND TRIM(group_name) != ''
+            ORDER BY group_name
+        """).fetchall()
+
+        assigned = db.execute(
+            "SELECT group_name FROM coach_groups WHERE coach_id=? ORDER BY group_name",
+            (coach["id"],)
+        ).fetchall() if coach else []
+
+    return {
+        "coach": coach,
+        "group_options": [row["group_name"] for row in groups],
+        "assigned_groups": [row["group_name"] for row in assigned],
+        "license_types": COACH_LICENSE_TYPES,
+    }
+
+
+@app.route("/coaches/new", methods=["GET", "POST"])
+def coach_new():
+    if request.method == "POST":
+        photo = None
+        license_file = None
+        try:
+            first = request.form.get("first_name", "").strip()
+            last = request.form.get("last_name", "").strip()
+            if not first or not last:
+                raise ValueError("Imię i nazwisko są wymagane.")
+
+            rate_value = Decimal(request.form.get("hourly_rate", "0").replace(",", "."))
+            if not rate_value.is_finite():
+                raise ValueError("Podaj prawidłową stawkę godzinową.")
+            if rate_value < 0:
+                raise ValueError("Stawka godzinowa nie może być ujemna.")
+            if rate_value != rate_value.quantize(Decimal("0.01")):
+                raise ValueError("Stawka może mieć maksymalnie dwa miejsca po przecinku.")
+            rate = int(rate_value * 100)
+
+            license_type = request.form.get("license_type", "Brak licencji")
+            if license_type not in COACH_LICENSE_TYPES:
+                raise ValueError("Nieprawidłowy rodzaj licencji.")
+
+            with connect() as db:
+                available = {
+                    row["group_name"] for row in db.execute("""
+                        SELECT DISTINCT group_name FROM players
+                        WHERE active=1 AND group_name IS NOT NULL
+                          AND TRIM(group_name) != ''
+                    """).fetchall()
+                }
+
+                selected = list(dict.fromkeys(request.form.getlist("groups")))
+                if not set(selected).issubset(available):
+                    raise ValueError("Wybrano nieprawidłową grupę treningową.")
+
+            photo = save_coach_photo(request.files.get("photo"))
+            license_file = save_coach_license(request.files.get("license_file"))
+
+            with connect() as db:
+                cur = db.execute("""
+                    INSERT INTO coaches (
+                        first_name, last_name, phone, email, photo, hourly_rate,
+                        license_type, license_number, license_obtained_date,
+                        license_expiry_date, license_file, license_filename,
+                        additional_qualifications, additional_info, active,
+                        created_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
+                """, (
+                    first, last,
+                    request.form.get("phone", "").strip(),
+                    request.form.get("email", "").strip(),
+                    photo, rate, license_type,
+                    request.form.get("license_number", "").strip(),
+                    request.form.get("license_obtained_date", "").strip(),
+                    request.form.get("license_expiry_date", "").strip(),
+                    license_file[0] if license_file else None,
+                    license_file[1] if license_file else None,
+                    request.form.get("additional_qualifications", "").strip(),
+                    request.form.get("additional_info", "").strip(),
+                    datetime.now().isoformat(timespec="seconds")
+                ))
+                coach_id = cur.lastrowid
+
+                for group in selected:
+                    db.execute(
+                        "INSERT INTO coach_groups (coach_id, group_name) VALUES (?,?)",
+                        (coach_id, group)
+                    )
+
+            flash("Trener został dodany.", "success")
+            return redirect(url_for("coach_detail", coach_id=coach_id))
+
+        except (ValueError, InvalidOperation) as e:
+            flash(str(e), "error")
+
+    return render_template("coach_form.html", **coach_form_data())
+
+
+@app.route("/coaches/<int:coach_id>/edit", methods=["GET", "POST"])
+def coach_edit(coach_id):
+    coach = get_coach(coach_id)
+
+    if request.method == "POST":
+        new_photo = None
+        new_license = None
+        try:
+            first = request.form.get("first_name", "").strip()
+            last = request.form.get("last_name", "").strip()
+            if not first or not last:
+                raise ValueError("Imię i nazwisko są wymagane.")
+
+            rate_value = Decimal(request.form.get("hourly_rate", "0").replace(",", "."))
+            if not rate_value.is_finite():
+                raise ValueError("Podaj prawidłową stawkę godzinową.")
+            if rate_value < 0:
+                raise ValueError("Stawka godzinowa nie może być ujemna.")
+            if rate_value != rate_value.quantize(Decimal("0.01")):
+                raise ValueError("Stawka może mieć maksymalnie dwa miejsca po przecinku.")
+            rate = int(rate_value * 100)
+
+            license_type = request.form.get("license_type", "Brak licencji")
+            if license_type not in COACH_LICENSE_TYPES:
+                raise ValueError("Nieprawidłowy rodzaj licencji.")
+
+            with connect() as db:
+                available = {
+                    row["group_name"] for row in db.execute("""
+                        SELECT DISTINCT group_name FROM players
+                        WHERE active=1 AND group_name IS NOT NULL
+                          AND TRIM(group_name) != ''
+                    """).fetchall()
+                }
+
+                selected = list(dict.fromkeys(request.form.getlist("groups")))
+                if not set(selected).issubset(available):
+                    raise ValueError("Wybrano nieprawidłową grupę treningową.")
+
+            new_photo = save_coach_photo(request.files.get("photo"))
+            new_license = save_coach_license(request.files.get("license_file"))
+
+            photo = new_photo or coach["photo"]
+            license_name = new_license[0] if new_license else coach["license_file"]
+            license_original = new_license[1] if new_license else coach["license_filename"]
+
+            with connect() as db:
+                db.execute("""
+                    UPDATE coaches SET
+                        first_name=?, last_name=?, phone=?, email=?, photo=?,
+                        hourly_rate=?, license_type=?, license_number=?,
+                        license_obtained_date=?, license_expiry_date=?,
+                        license_file=?, license_filename=?,
+                        additional_qualifications=?, additional_info=?,
+                        updated_at=?
+                    WHERE id=?
+                """, (
+                    first, last,
+                    request.form.get("phone", "").strip(),
+                    request.form.get("email", "").strip(),
+                    photo, rate, license_type,
+                    request.form.get("license_number", "").strip(),
+                    request.form.get("license_obtained_date", "").strip(),
+                    request.form.get("license_expiry_date", "").strip(),
+                    license_name, license_original,
+                    request.form.get("additional_qualifications", "").strip(),
+                    request.form.get("additional_info", "").strip(),
+                    datetime.now().isoformat(timespec="seconds"),
+                    coach_id
+                ))
+
+                db.execute("DELETE FROM coach_groups WHERE coach_id=?", (coach_id,))
+                for group in selected:
+                    db.execute(
+                        "INSERT INTO coach_groups (coach_id, group_name) VALUES (?,?)",
+                        (coach_id, group)
+                    )
+
+            flash("Dane trenera zostały zapisane.", "success")
+            return redirect(url_for("coach_detail", coach_id=coach_id))
+
+        except (ValueError, InvalidOperation) as e:
+            flash(str(e), "error")
+
+    return render_template("coach_form.html", **coach_form_data(coach))
+
+
+@app.route("/coaches/<int:coach_id>")
+def coach_detail(coach_id):
+    coach = get_coach(coach_id)
+    with connect() as db:
+        groups = db.execute("""
+            SELECT group_name FROM coach_groups
+            WHERE coach_id=? ORDER BY group_name
+        """, (coach_id,)).fetchall()
+
+    return render_template(
+        "coach_detail.html", coach=coach,
+        groups=[row["group_name"] for row in groups]
+    )
+
+
+@app.route("/coaches/photos/<path:filename>")
+def coach_photo(filename):
+    return send_from_directory(COACH_PHOTOS, filename)
+
+
+@app.route("/coaches/<int:coach_id>/license/download")
+def coach_license_download(coach_id):
+    coach = get_coach(coach_id)
+    if not coach["license_file"]:
+        abort(404)
+
+    return send_from_directory(
+        COACH_LICENSES,
+        coach["license_file"],
+        as_attachment=True,
+        download_name=coach["license_filename"] or "licencja"
+    )
+
+
+@app.route("/coaches/<int:coach_id>/deactivate", methods=["POST"])
+def coach_deactivate(coach_id):
+    coach = get_coach(coach_id)
+    with connect() as db:
+        db.execute("UPDATE coaches SET active=0 WHERE id=?", (coach_id,))
+    flash("Trener został oznaczony jako nieaktywny. Dane i przypisania zachowano.", "success")
+    return redirect(url_for("coaches"))
+
+
+@app.route("/coaches/<int:coach_id>/activate", methods=["POST"])
+def coach_activate(coach_id):
+    get_coach(coach_id)
+    with connect() as db:
+        db.execute("UPDATE coaches SET active=1 WHERE id=?", (coach_id,))
+    flash("Trener został ponownie aktywowany.", "success")
+    return redirect(url_for("coach_detail", coach_id=coach_id))
+
+
+@app.route("/players/new", methods=["GET", "POST"])
+def player_new():
+    if request.method == "POST":
+        try:
+            first = request.form.get("first_name", "").strip()
+            last = request.form.get("last_name", "").strip()
+            if not first or not last:
+                raise ValueError("Imię i nazwisko są wymagane.")
+
+            fee = int(Decimal(request.form.get("monthly_fee", "80").replace(",", ".")) * 100)
+            if fee < 0:
+                raise ValueError("Składka nie może być ujemna.")
+
+            photo = save_photo(request.files.get("photo"))
+            fee_exempt = 1 if request.form.get("fee_exempt") == "1" else 0
+
+            with connect() as db:
+                db.execute("""
+                    INSERT INTO players
+                    (first_name,last_name,birth_date,group_name,parent_name,
+                     phone,email,monthly_fee,fee_exempt,photo,active,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,1,?)
+                """, (
+                    first, last,
+                    request.form.get("birth_date", ""),
+                    request.form.get("group_name", "").strip(),
+                    request.form.get("parent_name", "").strip(),
+                    request.form.get("phone", "").strip(),
+                    request.form.get("email", "").strip(),
+                    fee, fee_exempt, photo, datetime.now().isoformat(timespec="seconds")
+                ))
+
+            flash("Zawodnik został dodany.", "success")
+            return redirect(url_for("players"))
+
+        except (ValueError, InvalidOperation) as e:
+            flash(str(e), "error")
+
+    return render_template("player_form.html", player=None)
+
+@app.route("/players/<int:player_id>")
+def player_detail(player_id):
+    player = get_player(player_id)
+    current_month = datetime.now().strftime("%Y-%m")
+
+    with connect() as db:
+        if not player["fee_exempt"] and player["active"]:
+            month = (player["created_at"] or datetime.now().isoformat())[:7]
+
+            while month <= current_month:
+                ensure_monthly_charge(db, player_id, month)
+
+                year, number = map(int, month.split("-"))
+                if number == 12:
+                    month = f"{year + 1:04d}-01"
+                else:
+                    month = f"{year:04d}-{number + 1:02d}"
+
+        payments = db.execute("""
+            SELECT p.*,
+                   EXISTS(
+                       SELECT 1
+                       FROM family_payment_parts fpp
+                       WHERE fpp.payment_id=p.id
+                   ) AS is_family_payment
+            FROM payments p
+            WHERE p.player_id=?
+            ORDER BY p.payment_date DESC, p.id DESC
+        """, (player_id,)).fetchall()
+
+        charges = db.execute("""
+            SELECT mc.month, mc.amount,
+                   COALESCE(SUM(pa.amount), 0) AS paid,
+                   mc.amount - COALESCE(SUM(pa.amount), 0) AS remaining
+            FROM monthly_charges mc
+            LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
+            WHERE mc.player_id=?
+            GROUP BY mc.id
+            ORDER BY mc.month
+        """, (player_id,)).fetchall()
+
+        total_paid = db.execute("""
+            SELECT COALESCE(SUM(amount), 0)
+            FROM payments WHERE player_id=?
+        """, (player_id,)).fetchone()[0]
+
+        total_allocated = db.execute("""
+            SELECT COALESCE(SUM(pa.amount), 0)
+            FROM payment_allocations pa
+            JOIN payments p ON p.id=pa.payment_id
+            WHERE p.player_id=?
+        """, (player_id,)).fetchone()[0]
+
+        attendance_history = db.execute("""
+            SELECT ts.training_date, ts.group_name,
+                   ts.start_time, ts.end_time,
+                   ta.status, ta.is_guest
+            FROM training_attendance ta
+            JOIN training_sessions ts ON ts.id=ta.session_id
+            WHERE ta.player_id=? AND ts.status='scheduled'
+            ORDER BY ts.training_date DESC, ts.start_time DESC
+        """, (player_id,)).fetchall()
+
+        attendance_monthly = db.execute("""
+            SELECT substr(ts.training_date, 1, 7) AS month,
+                   SUM(CASE WHEN ta.status='present' THEN 1 ELSE 0 END) AS present,
+                   SUM(CASE WHEN ta.status='absent' THEN 1 ELSE 0 END) AS absent,
+                   SUM(CASE WHEN ta.status='excused' THEN 1 ELSE 0 END) AS excused
+            FROM training_attendance ta
+            JOIN training_sessions ts ON ts.id=ta.session_id
+            WHERE ta.player_id=? AND ts.status='scheduled'
+            GROUP BY substr(ts.training_date, 1, 7)
+            ORDER BY month DESC
+        """, (player_id,)).fetchall()
+
+        attendance_total = db.execute("""
+            SELECT
+                COALESCE(SUM(CASE WHEN ta.status='present' THEN 1 ELSE 0 END), 0) AS present,
+                COALESCE(SUM(CASE WHEN ta.status='absent' THEN 1 ELSE 0 END), 0) AS absent,
+                COALESCE(SUM(CASE WHEN ta.status='excused' THEN 1 ELSE 0 END), 0) AS excused
+            FROM training_attendance ta
+            JOIN training_sessions ts ON ts.id=ta.session_id
+            WHERE ta.player_id=? AND ts.status='scheduled'
+        """, (player_id,)).fetchone()
+
+    attendance_total = {
+        "present": attendance_total["present"],
+        "absent": attendance_total["absent"],
+        "excused": attendance_total["excused"],
+    }
+    attendance_total["percentage"] = (
+        round(
+            attendance_total["present"] * 100 /
+            (attendance_total["present"] + attendance_total["absent"]), 1
+        )
+        if attendance_total["present"] + attendance_total["absent"]
+        else None
+    )
+
+    attendance_monthly = [
+        {
+            "month": row["month"],
+            "present": row["present"],
+            "absent": row["absent"],
+            "excused": row["excused"],
+            "percentage": round(
+                row["present"] * 100 /
+                (row["present"] + row["absent"]), 1
+            ) if row["present"] + row["absent"] else None
+        }
+        for row in attendance_monthly
+    ]
+
+    weekly_data = {}
+
+    for row in attendance_history:
+        training_date = datetime.fromisoformat(row["training_date"]).date()
+        iso_year, iso_week, _ = training_date.isocalendar()
+        week_key = (iso_year, iso_week)
+
+        if week_key not in weekly_data:
+            monday = datetime.fromisocalendar(iso_year, iso_week, 1).date()
+            sunday = monday + timedelta(days=6)
+            weekly_data[week_key] = {
+                "week": f"{iso_year}-W{iso_week:02d}",
+                "start": monday.isoformat(),
+                "end": sunday.isoformat(),
+                "present": 0,
+                "absent": 0,
+                "excused": 0,
+            }
+
+        if row["status"] == "present":
+            weekly_data[week_key]["present"] += 1
+        elif row["status"] == "absent":
+            weekly_data[week_key]["absent"] += 1
+        elif row["status"] == "excused":
+            weekly_data[week_key]["excused"] += 1
+
+    attendance_weekly = []
+
+    for week in sorted(weekly_data.values(),
+                       key=lambda item: item["week"], reverse=True):
+        week["percentage"] = min(week["present"], 2) * 50
+        attendance_weekly.append(week)
+
+    arrears = sum(max(0, row["remaining"]) for row in charges)
+    overpayment = max(0, total_paid - total_allocated)
+
+    return render_template(
+        "player_detail.html",
+        player=player,
+        payments=payments,
+        charges=charges,
+        arrears=arrears,
+        overpayment=overpayment,
+        attendance_history=attendance_history,
+        attendance_monthly=attendance_monthly,
+        attendance_total=attendance_total,
+        attendance_weekly=attendance_weekly
+    )
+
+
+@app.route("/players/<int:player_id>/payments/new", methods=["GET", "POST"])
+def payment_new(player_id):
+    player = get_player(player_id)
+
+    if request.method == "POST":
+        try:
+            if player["fee_exempt"]:
+                raise ValueError("Ten zawodnik jest zwolniony z opłat.")
+
+            raw_amount = request.form.get("amount", "").strip().replace(",", ".")
+            amount_decimal = Decimal(raw_amount) * 100
+            if amount_decimal != amount_decimal.to_integral_value():
+                raise ValueError("Kwota może mieć maksymalnie dwa miejsca po przecinku.")
+
+            amount = int(amount_decimal)
+            if amount <= 0:
+                raise ValueError("Kwota wpłaty musi być większa od zera.")
+
+            payment_date = request.form.get("payment_date", "").strip()
+            parsed_date = datetime.strptime(payment_date, "%Y-%m-%d").date()
+            if parsed_date > datetime.now().date():
+                raise ValueError("Data wpłaty nie może być datą przyszłą.")
+
+            fee = int(player["monthly_fee"] or 0)
+            if fee <= 0:
+                raise ValueError("Składka zawodnika wynosi 0 zł. Nie można automatycznie rozliczyć wpłaty.")
+
+            created = player["created_at"] or "2026-12-01"
+            first_month = created[:7]
+            payment_month = parsed_date.strftime("%Y-%m")
+            if payment_month < first_month:
+                raise ValueError("Data wpłaty nie może poprzedzać miesiąca dodania zawodnika.")
+
+            def next_month(month):
+                year, number = map(int, month.split("-"))
+                if number == 12:
+                    return f"{year + 1:04d}-01"
+                return f"{year:04d}-{number + 1:02d}"
+
+            with connect() as db:
+                month = first_month
+                while month <= payment_month:
+                    ensure_monthly_charge(db, player_id, month)
+                    month = next_month(month)
+
+                # Twórz kolejne miesiące tylko wtedy, gdy mają dodatnią składkę.
+                while True:
+                    outstanding = db.execute("""
+                        SELECT COALESCE(SUM(
+                            mc.amount - COALESCE((
+                                SELECT SUM(pa.amount)
+                                FROM payment_allocations pa
+                                WHERE pa.charge_id = mc.id
+                            ), 0)
+                        ), 0)
+                        FROM monthly_charges mc
+                        WHERE mc.player_id = ?
+                    """, (player_id,)).fetchone()[0]
+
+                    if outstanding >= amount:
+                        break
+
+                    last = db.execute("""
+                        SELECT MAX(month) FROM monthly_charges
+                        WHERE player_id=?
+                    """, (player_id,)).fetchone()[0]
+
+                    month = next_month(last or payment_month)
+                    if monthly_fee_for(db, player_id, month) <= 0:
+                        break
+
+                    ensure_monthly_charge(db, player_id, month)
+
+                cursor = db.execute("""
+                    INSERT INTO payments (player_id, amount, payment_date, description)
+                    VALUES (?, ?, ?, ?)
+                """, (
+                    player_id,
+                    amount,
+                    payment_date,
+                    request.form.get("description", "").strip()
+                ))
+                payment_id = cursor.lastrowid
+
+                remaining = amount
+                charges = db.execute("""
+                    SELECT mc.id, mc.amount - COALESCE((
+                        SELECT SUM(pa.amount)
+                        FROM payment_allocations pa
+                        WHERE pa.charge_id = mc.id
+                    ), 0) AS balance
+                    FROM monthly_charges mc
+                    WHERE mc.player_id = ?
+                    ORDER BY mc.month ASC
+                """, (player_id,)).fetchall()
+
+                for charge in charges:
+                    if remaining <= 0:
+                        break
+                    due = max(0, charge["balance"])
+                    allocated = min(remaining, due)
+                    if allocated:
+                        db.execute("""
+                            INSERT INTO payment_allocations
+                            (payment_id, charge_id, amount)
+                            VALUES (?, ?, ?)
+                        """, (payment_id, charge["id"], allocated))
+                        remaining -= allocated
+
+            flash("Wpłata została zapisana i przypisana do najstarszych nierozliczonych miesięcy.", "success")
+            return redirect(url_for("player_detail", player_id=player_id))
+
+        except (ValueError, InvalidOperation) as e:
+            flash(str(e), "error")
+
+    return render_template(
+        "payment_form.html",
+        player=player,
+        today=datetime.now().date().isoformat()
+    )
+
+
+@app.route("/players/<int:player_id>/payments/<int:payment_id>/edit", methods=["GET", "POST"])
+def payment_edit(player_id, payment_id):
+    player = get_player(player_id)
+
+    with connect() as db:
+        payment = db.execute("""
+            SELECT * FROM payments
+            WHERE id=? AND player_id=?
+        """, (payment_id, player_id)).fetchone()
+
+    if payment is None:
+        abort(404)
+
+    with connect() as db:
+        family_part = db.execute("""
+            SELECT 1
+            FROM family_payment_parts
+            WHERE payment_id=?
+        """, (payment_id,)).fetchone()
+
+    if family_part:
+        flash(
+            "Ta wpłata jest częścią wpłaty rodzinnej. "
+            "Zarządzaj nią wyłącznie w zakładce Rodziny.",
+            "error"
+        )
+        return redirect(url_for("player_detail", player_id=player_id))
+
+    if request.method == "POST":
+        try:
+            raw_amount = request.form.get("amount", "").strip().replace(",", ".")
+            amount_decimal = Decimal(raw_amount) * 100
+
+            if not amount_decimal.is_finite():
+                raise ValueError("Nieprawidłowa kwota.")
+
+            if amount_decimal != amount_decimal.to_integral_value():
+                raise ValueError("Kwota może mieć maksymalnie dwa miejsca po przecinku.")
+
+            amount = int(amount_decimal)
+            if amount <= 0:
+                raise ValueError("Kwota wpłaty musi być większa od zera.")
+
+            payment_date = request.form.get("payment_date", "").strip()
+            parsed_date = datetime.strptime(payment_date, "%Y-%m-%d").date()
+
+            if parsed_date > datetime.now().date():
+                raise ValueError("Data wpłaty nie może być datą przyszłą.")
+
+            fee = int(player["monthly_fee"] or 0)
+            if fee <= 0:
+                raise ValueError("Składka zawodnika wynosi 0 zł.")
+
+            first_month = (player["created_at"] or "2026-12-01")[:7]
+            payment_month = parsed_date.strftime("%Y-%m")
+
+            if payment_month < first_month:
+                raise ValueError("Data wpłaty nie może poprzedzać miesiąca dodania zawodnika.")
+
+            def next_month(month):
+                year, number = map(int, month.split("-"))
+                if number == 12:
+                    return f"{year + 1:04d}-01"
+                return f"{year:04d}-{number + 1:02d}"
+
+            with connect() as db:
+                # Usuń wyłącznie przypisania edytowanej wpłaty.
+                db.execute("""
+                    DELETE FROM payment_allocations
+                    WHERE payment_id=?
+                """, (payment_id,))
+
+                # Uzupełnij naliczenia według stawek indywidualnych i rodzinnych.
+                month = first_month
+                while month <= payment_month:
+                    ensure_monthly_charge(db, player_id, month)
+                    month = next_month(month)
+
+                # Nie twórz przyszłych miesięcy ze stawką 0 zł.
+                while True:
+                    outstanding = db.execute("""
+                        SELECT COALESCE(SUM(
+                            mc.amount - COALESCE((
+                                SELECT SUM(pa.amount)
+                                FROM payment_allocations pa
+                                WHERE pa.charge_id=mc.id
+                            ), 0)
+                        ), 0)
+                        FROM monthly_charges mc
+                        WHERE mc.player_id=?
+                    """, (player_id,)).fetchone()[0]
+
+                    if outstanding >= amount:
+                        break
+
+                    last = db.execute("""
+                        SELECT MAX(month) FROM monthly_charges
+                        WHERE player_id=?
+                    """, (player_id,)).fetchone()[0]
+
+                    month = next_month(last or payment_month)
+                    if monthly_fee_for(db, player_id, month) <= 0:
+                        break
+
+                    ensure_monthly_charge(db, player_id, month)
+
+                db.execute("""
+                    UPDATE payments
+                    SET amount=?, payment_date=?, description=?
+                    WHERE id=? AND player_id=?
+                """, (
+                    amount,
+                    payment_date,
+                    request.form.get("description", "").strip(),
+                    payment_id,
+                    player_id
+                ))
+
+                # Przypisz ponownie tylko tę wpłatę, od najstarszego miesiąca.
+                remaining = amount
+                charges = db.execute("""
+                    SELECT mc.id,
+                           mc.amount - COALESCE((
+                               SELECT SUM(pa.amount)
+                               FROM payment_allocations pa
+                               WHERE pa.charge_id=mc.id
+                           ), 0) AS balance
+                    FROM monthly_charges mc
+                    WHERE mc.player_id=?
+                    ORDER BY mc.month ASC
+                """, (player_id,)).fetchall()
+
+                for charge in charges:
+                    if remaining <= 0:
+                        break
+
+                    allocated = min(remaining, max(0, charge["balance"]))
+
+                    if allocated:
+                        db.execute("""
+                            INSERT INTO payment_allocations
+                            (payment_id, charge_id, amount)
+                            VALUES (?, ?, ?)
+                        """, (payment_id, charge["id"], allocated))
+                        remaining -= allocated
+
+                if remaining:
+                    raise ValueError("Kwota jest większa niż dostępne składki. Zmniejsz wpłatę.")
+
+            flash("Wpłata została poprawiona i ponownie rozliczona.", "success")
+            return redirect(url_for("player_detail", player_id=player_id))
+
+        except (ValueError, InvalidOperation) as e:
+            flash(str(e), "error")
+
+    return render_template(
+        "payment_edit.html",
+        player=player,
+        payment=payment,
+        today=datetime.now().date().isoformat()
+    )
+
+
+@app.route("/players/<int:player_id>/edit", methods=["GET", "POST"])
+def player_edit(player_id):
+    player = get_player(player_id)
+
+    if request.method == "POST":
+        try:
+            first = request.form.get("first_name", "").strip()
+            last = request.form.get("last_name", "").strip()
+            if not first or not last:
+                raise ValueError("Imię i nazwisko są wymagane.")
+
+            fee = int(Decimal(request.form.get("monthly_fee", "80").replace(",", ".")) * 100)
+            if fee < 0:
+                raise ValueError("Składka nie może być ujemna.")
+
+            fee_exempt = 1 if request.form.get("fee_exempt") == "1" else 0
+            photo = player["photo"]
+            new_photo = save_photo(request.files.get("photo"))
+            if new_photo:
+                photo = new_photo
+
+            with connect() as db:
+                db.execute("""
+                    UPDATE players SET
+                    first_name=?,last_name=?,birth_date=?,group_name=?,
+                    parent_name=?,phone=?,email=?,monthly_fee=?,fee_exempt=?,photo=?
+                    WHERE id=?
+                """, (
+                    first, last,
+                    request.form.get("birth_date", ""),
+                    request.form.get("group_name", "").strip(),
+                    request.form.get("parent_name", "").strip(),
+                    request.form.get("phone", "").strip(),
+                    request.form.get("email", "").strip(),
+                    fee, fee_exempt, photo, player_id
+                ))
+
+            flash("Dane zawodnika zostały zapisane.", "success")
+            return redirect(url_for("player_detail", player_id=player_id))
+
+        except (ValueError, InvalidOperation) as e:
+            flash(str(e), "error")
+
+    return render_template("player_form.html", player=player)
+
+@app.route("/players/<int:player_id>/contract", methods=["POST"])
+def contract_upload(player_id):
+    player = get_player(player_id)
+    uploaded = request.files.get("contract")
+    signed = request.form.get("contract_signed") == "1"
+    new_file = None
+
+    try:
+        if uploaded and uploaded.filename:
+            new_file = save_contract(uploaded)
+            signed = True
+
+        if signed and not (new_file or player["contract_file"]):
+            raise ValueError("Aby oznaczyć umowę jako podpisaną, dodaj najpierw dokument.")
+
+        with connect() as db:
+            if new_file:
+                db.execute("""
+                    UPDATE players
+                    SET contract_file=?, contract_filename=?, contract_signed=1
+                    WHERE id=?
+                """, (new_file[0], new_file[1], player_id))
+            else:
+                db.execute("""
+                    UPDATE players SET contract_signed=? WHERE id=?
+                """, (1 if signed else 0, player_id))
+
+        if new_file and player["contract_file"]:
+            old_path = os.path.join(CONTRACTS, os.path.basename(player["contract_file"]))
+            if os.path.isfile(old_path):
+                os.remove(old_path)
+
+        flash("Dane umowy zostały zapisane.", "success")
+
+    except (ValueError, OSError) as e:
+        if new_file:
+            path = os.path.join(CONTRACTS, new_file[0])
+            if os.path.isfile(path):
+                os.remove(path)
+        flash(str(e), "error")
+
+    return redirect(url_for("player_detail", player_id=player_id))
+
+
+@app.route("/players/<int:player_id>/contract/download")
+def contract_download(player_id):
+    player = get_player(player_id)
+
+    if not player["contract_file"]:
+        abort(404, "Brak dokumentu umowy.")
+
+    filename = os.path.basename(player["contract_file"])
+    path = os.path.join(CONTRACTS, filename)
+
+    if not os.path.isfile(path):
+        abort(404, "Plik umowy nie istnieje.")
+
+    from flask import send_file
+    return send_file(
+        path,
+        as_attachment=True,
+        download_name=player["contract_filename"] or "umowa"
+    )
+
+
+@app.route("/players/<int:player_id>/deactivate", methods=["POST"])
+def player_deactivate(player_id):
+    get_player(player_id)
+    with connect() as db:
+        db.execute("UPDATE players SET active=0 WHERE id=?", (player_id,))
+    flash("Zawodnik został przeniesiony do nieaktywnych.", "success")
+    return redirect(url_for("players"))
+
+@app.route("/photos/<path:filename>")
+def photo(filename):
+    return send_from_directory(PHOTOS, filename)
+
+@app.errorhandler(413)
+def too_large(error):
+    return "Przesłany plik jest za duży. Maksymalny rozmiar to 10 MB.", 413
+
+class IngressMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    def __call__(self, environ, start_response):
+        prefix = (
+            environ.get("HTTP_X_INGRESS_PATH")
+            or environ.get("HTTP_X_FORWARDED_PREFIX")
+            or ""
+        ).rstrip("/")
+
+        if prefix:
+            environ["SCRIPT_NAME"] = prefix
+
+        return self.app(environ, start_response)
+
+
+@app.route("/backup-database")
+def backup_database():
+    from flask import send_file
+
+    if not os.path.exists(DB):
+        abort(404, "Baza danych nie istnieje.")
+
+    backup_path = os.path.join(DATA, "klub_manager_przed_importem.db")
+
+    with sqlite3.connect(DB) as source:
+        with sqlite3.connect(backup_path) as backup:
+            source.backup(backup)
+
+    return send_file(
+        backup_path,
+        as_attachment=True,
+        download_name="klub_manager_przed_importem.db"
+    )
+
+
+@app.route("/database-info")
+def database_info():
+    if not os.path.exists(DB):
+        return {"error": "Baza nie istnieje"}, 404
+
+    with connect() as db:
+        players = db.execute("SELECT COUNT(*) FROM players").fetchone()[0]
+        payments = db.execute("SELECT COUNT(*) FROM payments").fetchone()[0]
+        player_columns = [r["name"] for r in db.execute("PRAGMA table_info(players)")]
+        payment_columns = [r["name"] for r in db.execute("PRAGMA table_info(payments)")]
+
+    return {
+        "database_size": os.path.getsize(DB),
+        "players_count": players,
+        "payments_count": payments,
+        "players_columns": player_columns,
+        "payments_columns": payment_columns
+    }
+
+@app.route("/debug")
+def debug():
+    from flask import request
+    return {
+        "script_name": request.environ.get("SCRIPT_NAME"),
+        "path": request.path,
+        "url": request.url
+    }
+
+app.wsgi_app = IngressMiddleware(app.wsgi_app)
+
+
+
+
+def automatic_backup_worker():
+    import zipfile
+
+    backup_dir = "/share/klub_manager_backups"
+    os.makedirs(backup_dir, exist_ok=True)
+    warsaw = ZoneInfo("Europe/Warsaw")
+
+    # None oznacza, że po uruchomieniu aplikacji backup
+    # wykona się od razu, jeśli jest już po godzinie 03:00.
+    last_run_date = None
+
+    print("AUTOMATYCZNY BACKUP: baza + umowy, godzina 03:00 Europe/Warsaw")
+
+    while True:
+        try:
+            now = datetime.now(warsaw)
+
+            if now.hour >= 3 and last_run_date != now.date():
+                stamp = now.strftime("%Y%m%d_%H%M%S")
+                db_path = os.path.join(
+                    backup_dir, "klub_manager_backup_" + stamp + ".db"
+                )
+                zip_path = os.path.join(
+                    backup_dir, "klub_manager_umowy_" + stamp + ".zip"
+                )
+                zip_tmp = zip_path + ".tmp"
+
+                try:
+                    # Kopia bazy danych
+                    with sqlite3.connect(DB) as source:
+                        with sqlite3.connect(db_path) as backup:
+                            source.backup(backup)
+
+                    with sqlite3.connect(db_path) as check_db:
+                        result = check_db.execute(
+                            "PRAGMA integrity_check"
+                        ).fetchone()[0]
+
+                    if result != "ok":
+                        raise RuntimeError(
+                            "Kontrola SQLite nie powiodła się: " + str(result)
+                        )
+
+                    # Archiwum dokumentów umów
+                    with zipfile.ZipFile(
+                        zip_tmp, "w", compression=zipfile.ZIP_DEFLATED
+                    ) as archive:
+                        if os.path.isdir(CONTRACTS):
+                            for root, dirs, files in os.walk(CONTRACTS):
+                                dirs.sort()
+                                for filename in sorted(files):
+                                    full_path = os.path.join(root, filename)
+                                    if os.path.isfile(full_path):
+                                        relative = os.path.relpath(
+                                            full_path, CONTRACTS
+                                        )
+                                        archive.write(
+                                            full_path,
+                                            os.path.join("contracts", relative)
+                                        )
+
+                    # Kontrola archiwum
+                    with zipfile.ZipFile(zip_tmp, "r") as archive:
+                        bad_file = archive.testzip()
+                        if bad_file is not None:
+                            raise RuntimeError(
+                                "Uszkodzony plik w archiwum: " + bad_file
+                            )
+                        contract_count = len(archive.namelist())
+
+                    os.replace(zip_tmp, zip_path)
+
+                    # Retencja: 30 ostatnich kopii bazy
+                    db_copies = sorted(
+                        [
+                            os.path.join(backup_dir, name)
+                            for name in os.listdir(backup_dir)
+                            if name.startswith("klub_manager_backup_")
+                            and name.endswith(".db")
+                        ],
+                        key=os.path.getmtime,
+                        reverse=True
+                    )
+
+                    for old_copy in db_copies[30:]:
+                        os.remove(old_copy)
+
+                    # Retencja: 30 ostatnich archiwów umów
+                    zip_copies = sorted(
+                        [
+                            os.path.join(backup_dir, name)
+                            for name in os.listdir(backup_dir)
+                            if name.startswith("klub_manager_umowy_")
+                            and name.endswith(".zip")
+                        ],
+                        key=os.path.getmtime,
+                        reverse=True
+                    )
+
+                    for old_copy in zip_copies[30:]:
+                        os.remove(old_copy)
+
+                    last_run_date = now.date()
+                    print("AUTOMATYCZNY BACKUP OK:", db_path)
+                    print("ARCHIWUM UMÓW OK:", zip_path)
+                    print("Kontrola SQLite: ok")
+                    print("Kontrola ZIP: ok; liczba plików:", contract_count)
+                    print("Zachowane kopie bazy:", min(len(db_copies), 30))
+                    print("Zachowane archiwa umów:", min(len(zip_copies), 30))
+
+                except Exception:
+                    for failed_path in (db_path, zip_path, zip_tmp):
+                        if os.path.exists(failed_path):
+                            os.remove(failed_path)
+                    raise
+
+        except Exception as e:
+            print("BŁĄD AUTOMATYCZNEGO BACKUPU:", repr(e))
+
+        time.sleep(20)
+
+
+if __name__ == "__main__":
+    init_db()
+    threading.Thread(target=automatic_backup_worker, daemon=True).start()
+
+    print("TEST SHARE - katalog istnieje:", os.path.isdir("/share"))
+    print("TEST SHARE - zapis dozwolony:", os.access("/share", os.W_OK))
+
+    try:
+        print("TEST SHARE - zawartosc:", os.listdir("/share"))
+
+        backup_path = "/share/klub_manager_przed_importem.db"
+
+        with sqlite3.connect(DB) as source:
+            with sqlite3.connect(backup_path) as backup:
+                source.backup(backup)
+
+        print("KOPIA BAZY UTWORZONA:", backup_path)
+        print("ROZMIAR KOPII:", os.path.getsize(backup_path), "bajtow")
+
+    except Exception as e:
+        print("BLAD KOPIOWANIA:", repr(e))
+
+    app.run(host="0.0.0.0", port=8099)
+
+

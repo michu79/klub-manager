@@ -1,0 +1,152 @@
+{% extends "trainer_base.html" if is_trainer else "base.html" %}
+
+{% block content %}
+<h2>📅 Harmonogram treningów</h2>
+
+<div class="card">
+    <h3>Dodaj termin treningu</h3>
+
+    {% if groups %}
+    <form method="post">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="create">
+        <input type="hidden" name="group" value="{{ selected_group }}">
+
+        <div class="grid">
+            <div>
+                <label>Grupa treningowa</label>
+                <select name="group_name" required>
+                    {% for group in groups %}
+                    <option value="{{ group }}"
+                        {% if group == selected_group %}selected{% endif %}>
+                        {{ group }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div>
+                <label>Dzień tygodnia</label>
+                <select name="weekday" required>
+                    {% for day in weekdays %}
+                    <option value="{{ loop.index0 }}">{{ day }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div>
+                <label>Godzina rozpoczęcia</label>
+                <input type="time" name="start_time" required>
+            </div>
+
+            <div>
+                <label>Godzina zakończenia</label>
+                <input type="time" name="end_time" required>
+            </div>
+        </div>
+
+        <button type="submit">Dodaj termin</button>
+    </form>
+    {% else %}
+    <p class="muted">Brak dostępnych grup treningowych.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h3>Zaplanowane treningi</h3>
+
+    <form method="get">
+        <label>Filtruj według grupy</label>
+        <select name="group" onchange="this.form.submit()">
+            <option value="">Wszystkie grupy</option>
+            {% for group in groups %}
+            <option value="{{ group }}"
+                {% if group == selected_group %}selected{% endif %}>
+                {{ group }}
+            </option>
+            {% endfor %}
+        </select>
+    </form>
+
+    {% if schedules %}
+    <div style="overflow-x:auto">
+        <table>
+            <thead>
+                <tr>
+                    <th>Grupa</th>
+                    <th>Dzień</th>
+                    <th>Godziny</th>
+                    <th>Akcje</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in schedules %}
+                <tr>
+                    <td><strong>{{ item.group_name }}</strong></td>
+                    <td>{{ weekdays[item.weekday] }}</td>
+                    <td>{{ item.start_time }}–{{ item.end_time }}</td>
+                    <td>
+                        <details>
+                            <summary>Edytuj</summary>
+                            <form method="post" style="min-width:220px">
+                                <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                                <input type="hidden" name="action" value="update">
+                                <input type="hidden" name="schedule_id" value="{{ item.id }}">
+                                <input type="hidden" name="group" value="{{ selected_group }}">
+
+                                <label>Grupa</label>
+                                <select name="group_name" required>
+                                    {% for group in groups %}
+                                    <option value="{{ group }}"
+                                        {% if group == item.group_name %}selected{% endif %}>
+                                        {{ group }}
+                                    </option>
+                                    {% endfor %}
+                                </select>
+
+                                <label>Dzień tygodnia</label>
+                                <select name="weekday" required>
+                                    {% for day in weekdays %}
+                                    <option value="{{ loop.index0 }}"
+                                        {% if loop.index0 == item.weekday %}selected{% endif %}>
+                                        {{ day }}
+                                    </option>
+                                    {% endfor %}
+                                </select>
+
+                                <label>Rozpoczęcie</label>
+                                <input type="time" name="start_time"
+                                       value="{{ item.start_time }}" required>
+
+                                <label>Zakończenie</label>
+                                <input type="time" name="end_time"
+                                       value="{{ item.end_time }}" required>
+
+                                <button type="submit">Zapisz zmiany</button>
+                            </form>
+                        </details>
+
+                        <form method="post"
+                              onsubmit="return confirm('Czy na pewno usunąć ten termin treningu?')"
+                              style="margin-top:8px">
+                            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                            <input type="hidden" name="action" value="delete">
+                            <input type="hidden" name="schedule_id" value="{{ item.id }}">
+                            <input type="hidden" name="group" value="{{ selected_group }}">
+                            <button type="submit" class="danger">Usuń</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="muted">Nie ma jeszcze zaplanowanych treningów.</p>
+    {% endif %}
+</div>
+
+<p class="muted">
+    Dni tygodnia liczone są od poniedziałku do niedzieli.
+</p>
+{% endblock %}

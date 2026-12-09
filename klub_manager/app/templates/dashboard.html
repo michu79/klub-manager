@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Panel główny</h2>
+
+<div class="grid">
+<div class="card">
+<span class="muted">Aktywni zawodnicy</span>
+<h2>{{ players }}</h2>
+</div>
+<div class="card">
+<span class="muted">Grupy treningowe</span>
+<h2>{{ groups }}</h2>
+</div>
+<div class="card">
+<span class="muted">Zaległości łącznie</span>
+<h2>{{ arrears_total|money }}</h2>
+</div>
+<div class="card">
+<span class="muted">Opłacili bieżący miesiąc</span>
+<h2>{{ paid_current }}</h2>
+</div>
+<div class="card">
+<span class="muted">Zalegający zawodnicy</span>
+<h2>{{ arrears_count }}</h2>
+</div>
+</div>
+
+<div class="card" style="max-width:360px;margin-left:auto">
+<h3>Wpływy klubu</h3>
+<span class="muted">Wpłaty zaksięgowane w {{ current_month }}</span>
+<h2>{{ payments_month|money }}</h2>
+<p>Liczba wpłat: <b>{{ payments_count }}</b></p>
+{% if last_payment %}
+<p class="muted">
+Ostatnia wpłata: {{ last_payment.payment_date }}
+({{ last_payment.amount|money }})
+</p>
+{% else %}
+<p class="muted">Brak wpłat w tym miesiącu.</p>
+{% endif %}
+</div>
+
+<div class="card">
+<h3>Zaległości składkowe</h3>
+{% if arrears_list %}
+<table>
+<tr><th>Zawodnik</th><th>Zaległe miesiące</th><th>Kwota</th></tr>
+{% for p in arrears_list %}
+<tr>
+<td>{{ p.first_name }} {{ p.last_name }}</td>
+<td>{{ p.months|join(', ') }}</td>
+<td><b>{{ p.arrears|money }}</b></td>
+</tr>
+{% endfor %}
+</table>
+{% else %}
+<p class="muted">Brak zaległości składkowych.</p>
+{% endif %}
+</div>
+
+<div class="card">
+<div class="actions" style="justify-content:space-between">
+<h3>Ostatnio dodani zawodnicy</h3>
+{% if is_admin %}
+<a class="btn" href="{{ url_for('player_new') }}">+ Dodaj zawodnika</a>
+{% endif %}
+</div>
+{% if recent %}
+<table>
+<tr><th>Zawodnik</th><th>Grupa</th><th>Status</th></tr>
+{% for p in recent %}
+<tr>
+<td><a href="{{ url_for('player_detail',player_id=p.id) }}">{{ p.first_name }} {{ p.last_name }}</a></td>
+<td>{{ p.group_name or '—' }}</td>
+<td>{{ 'Aktywny' if p.active else 'Nieaktywny' }}</td>
+</tr>
+{% endfor %}
+</table>
+{% else %}
+<p class="muted">Brak zawodników w bazie.</p>
+{% endif %}
+</div>
+{% endblock %}

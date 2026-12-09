@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logowanie - LUKS Orzeł Lipno</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#17191e;font-family:Arial,sans-serif;padding:18px}
+.card{width:100%;max-width:420px;background:white;border-radius:14px;padding:28px;border-top:5px solid #f3c623;box-shadow:0 5px 25px #0005}
+h1{font-size:23px;color:#292b31;margin:0}
+.club{color:#a51e2d;font-weight:bold;font-size:19px;margin:9px 0 24px}
+label{font-weight:bold}
+input{width:100%;padding:13px;border:1px solid #ccd5df;border-radius:7px;margin:9px 0 18px;font-size:16px}
+button{width:100%;padding:13px;background:#b51f32;color:white;border:0;border-radius:8px;font-size:16px;cursor:pointer}
+.error{background:#ffe5e5;padding:12px;border-radius:7px;margin-bottom:15px}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>🏆 ZARZĄDZANIE KLUBEM</h1>
+<div class="club">LUKS ORZEŁ LIPNO ❤️💛</div>
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% for category,message in messages %}
+<div class="error">{{ message }}</div>
+{% endfor %}
+{% endwith %}
+<form method="post">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<label for="username">Login</label>
+<input id="username" name="username" type="text" required autofocus autocomplete="username">
+<label for="password">Hasło</label>
+<input id="password" name="password" type="password" required autocomplete="current-password">
+<button type="submit">Zaloguj się</button>
+</form>
+</div>
+</body>
+</html>

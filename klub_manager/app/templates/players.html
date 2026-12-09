@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="actions" style="justify-content:space-between;align-items:center">
+<h2>Zawodnicy</h2>
+{% if is_admin %}
+<a class="btn" href="{{ url_for('player_new') }}">+ Dodaj zawodnika</a>
+{% endif %}
+</div>
+<div class="card">
+<form method="get">
+<label>Wyszukaj zawodnika lub grupę</label>
+<input name="q" value="{{ search }}" placeholder="Nazwisko, imię, grupa...">
+<button>Szukaj</button>
+<a class="btn secondary" href="{{ url_for('players') }}">Wyczyść</a>
+</form>
+</div>
+<div class="card">
+{% if players %}
+<div style="overflow-x:auto">
+<table>
+<thead><tr><th>Zawodnik</th><th>Grupa</th><th>Składka</th><th></th></tr></thead>
+<tbody>
+{% for p in players %}
+<tr>
+<td><a href="{{ url_for('player_detail',player_id=p.id) }}">{{ p.first_name }} {{ p.last_name }}</a></td>
+<td>{{ p.group_name or '—' }}</td>
+<td>{{ p.monthly_fee|money }}{% if p.fee_exempt %}<br><span class="muted">Zwolniony</span>{% endif %}</td>
+<td><a href="{{ url_for('player_detail',player_id=p.id) }}">Otwórz</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">Nie ma jeszcze zawodników.</p>
+{% endif %}
+</div>
+{% endblock %}

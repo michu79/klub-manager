@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+<h2>Edytuj wpłatę</h2>
+
+<p>Zawodnik: <b>{{ player.first_name }} {{ player.last_name }}</b></p>
+
+<form method="post">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+<label for="amount">Kwota wpłaty (zł)</label>
+<input id="amount" name="amount" type="number" min="0.01" step="0.01"
+       value="{{ '%.2f'|format(payment.amount / 100) }}" required>
+
+<label for="payment_date">Data wpłaty</label>
+<input id="payment_date" name="payment_date" type="date"
+       value="{{ payment.payment_date }}" max="{{ today }}" required>
+
+<label for="description">Opis / uwagi</label>
+<input id="description" name="description" type="text"
+       value="{{ payment.description or '' }}">
+
+<div class="actions">
+<button type="submit">Zapisz zmiany</button>
+<a class="btn secondary" href="{{ url_for('player_detail', player_id=player.id) }}">Anuluj</a>
+</div>
+</form>
+</div>
+{% endblock %}

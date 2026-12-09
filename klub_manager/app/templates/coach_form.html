@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>{% if coach %}Edycja trenera{% else %}Nowy trener{% endif %}</h2>
+
+<div class="card">
+<form method="post" enctype="multipart/form-data">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+<h3>Dane trenera</h3>
+<div class="grid">
+    <div>
+        <label>Imię *</label>
+        <input name="first_name" required value="{{ coach.first_name if coach else '' }}">
+    </div>
+    <div>
+        <label>Nazwisko *</label>
+        <input name="last_name" required value="{{ coach.last_name if coach else '' }}">
+    </div>
+    <div>
+        <label>Telefon</label>
+        <input name="phone" type="tel" value="{{ coach.phone if coach else '' }}">
+    </div>
+    <div>
+        <label>E-mail</label>
+        <input name="email" type="email" value="{{ coach.email if coach else '' }}">
+    </div>
+    <div>
+        <label>Stawka godzinowa (zł)</label>
+        <input name="hourly_rate" type="number" min="0" step="0.01"
+               value="{{ '%.2f'|format(coach.hourly_rate/100) if coach else '0.00' }}">
+    </div>
+</div>
+
+<h3>Grupy treningowe</h3>
+<p>Można przypisać trenera do kilku grup.</p>
+<div class="grid">
+    {% for group in group_options %}
+    <label style="display:flex;align-items:center;gap:8px;margin:6px 0">
+        <input type="checkbox" name="groups" value="{{ group }}"
+               style="width:auto"
+               {% if coach and group in assigned_groups %}checked{% endif %}>
+        {{ group }}
+    </label>
+    {% endfor %}
+</div>
+{% if not group_options %}
+<p>Nie znaleziono grup. Najpierw przypisz grupy zawodnikom.</p>
+{% endif %}
+
+<h3>Licencja trenerska</h3>
+<div class="grid">
+    <div>
+        <label>Rodzaj licencji</label>
+        <select name="license_type">
+            {% for license in license_types %}
+            <option value="{{ license }}"
+                {% if coach and coach.license_type == license %}selected{% elif not coach and license == 'Brak licencji' %}selected{% endif %}>
+                {{ license }}
+            </option>
+            {% endfor %}
+        </select>
+    </div>
+    <div>
+        <label>Numer licencji</label>
+        <input name="license_number" value="{{ coach.license_number if coach else '' }}">
+    </div>
+    <div>
+        <label>Data uzyskania licencji</label>
+        <input type="date" name="license_obtained_date"
+               value="{{ coach.license_obtained_date if coach else '' }}">
+    </div>
+    <div>
+        <label>Data ważności licencji</label>
+        <input type="date" name="license_expiry_date"
+               value="{{ coach.license_expiry_date if coach else '' }}">
+    </div>
+</div>
+
+<label>Skan lub zdjęcie dokumentu licencji (PDF, JPG, PNG – maks. 10 MB)</label>
+<input type="file" name="license_file"
+       accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png">
+{% if coach and coach.license_filename %}
+<p>Załączony dokument: {{ coach.license_filename }}</p>
+{% endif %}
+
+<h3>Dodatkowe kwalifikacje i kursy</h3>
+<textarea name="additional_qualifications" rows="3">{{ coach.additional_qualifications if coach else '' }}</textarea>
+
+<h3>Zdjęcie trenera</h3>
+<input type="file" name="photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+{% if coach and coach.photo %}
+<p>Aktualne zdjęcie:</p>
+<img class="player-photo" src="{{ url_for('coach_photo', filename=coach.photo) }}" alt="Zdjęcie trenera">
+{% endif %}
+
+<h3>Dodatkowe informacje</h3>
+<textarea name="additional_info" rows="4">{{ coach.additional_info if coach else '' }}</textarea>
+
+<div class="actions">
+    <button type="submit">Zapisz trenera</button>
+    <a class="btn secondary" href="{{ url_for('coaches') }}">Anuluj</a>
+</div>
+</form>
+</div>
+{% endblock %}

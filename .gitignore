@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.db
+*.sqlite
+*.sqlite3
+password.hash
+.env
+secrets.yaml
+*.przed_*
+*_przed_*

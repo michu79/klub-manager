@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>⚽ Trenerzy</h1>
+        <p>Kartoteka trenerów i przypisane grupy treningowe.</p>
+    </div>
+    {% if is_admin and not show_inactive %}
+    <a class="btn btn-primary" href="{{ url_for('coach_new') }}">+ Dodaj trenera</a>
+    {% endif %}
+</div>
+
+<div class="card">
+    <div class="actions" style="margin-bottom:16px;">
+        <a class="btn {% if not show_inactive %}btn-primary{% else %}btn-secondary{% endif %}"
+           href="{{ url_for('coaches') }}">Aktywni trenerzy</a>
+        <a class="btn {% if show_inactive %}btn-primary{% else %}btn-secondary{% endif %}"
+           href="{{ url_for('coaches', inactive=1) }}">Nieaktywni trenerzy</a>
+    </div>
+
+    <form method="get" action="{{ url_for('coaches') }}" class="search-form">
+        {% if show_inactive %}
+        <input type="hidden" name="inactive" value="1">
+        {% endif %}
+        <input type="text" name="q" value="{{ search }}"
+               placeholder="Szukaj trenera, licencji lub grupy...">
+        <button type="submit" class="btn btn-primary">Szukaj</button>
+        {% if search %}
+        <a class="btn btn-secondary"
+           href="{{ url_for('coaches', inactive=1) if show_inactive else url_for('coaches') }}">
+            Wyczyść
+        </a>
+        {% endif %}
+    </form>
+</div>
+
+<div class="card">
+    {% if coaches %}
+    <div class="table-responsive">
+        <table>
+            <thead>
+                <tr>
+                    <th>Trener</th>
+                    <th>Grupy</th>
+                    <th>Stawka godzinowa</th>
+                    <th>Licencja</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for coach in coaches %}
+                <tr>
+                    <td><strong>{{ coach.first_name }} {{ coach.last_name }}</strong></td>
+                    <td>{{ coach.groups or "Brak przypisanych grup" }}</td>
+                    <td>{{ coach.hourly_rate|money }}</td>
+                    <td>{{ coach.license_type }}</td>
+                    <td>
+                        <a class="btn btn-secondary"
+                           href="{{ url_for('coach_detail', coach_id=coach.id) }}">
+                            Szczegóły
+                        </a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>
+        {% if show_inactive %}
+        Brak nieaktywnych trenerów.
+        {% else %}
+        Brak trenerów w kartotece. Możesz dodać pierwszego trenera.
+        {% endif %}
+    </p>
+    {% endif %}
+</div>
+{% endblock %}

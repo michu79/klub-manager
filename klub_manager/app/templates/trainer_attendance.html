@@ -1,0 +1,243 @@
+{% extends "trainer_base.html" %}
+{% block content %}
+
+<h2>Frekwencja zawodników</h2>
+
+<div class="card">
+    <h3>Wybór grupy</h3>
+    <form method="get" action="{{ url_for('trainer_attendance') }}">
+        <label>Grupa</label>
+        <select name="group" required>
+            <option value="">Wybierz grupę</option>
+            {% for group in groups %}
+                <option value="{{ group }}" {% if group == selected_group %}selected{% endif %}>{{ group }}</option>
+            {% endfor %}
+        </select>
+        <input type="hidden" name="date" value="{{ selected_date }}">
+        <button type="submit">Pokaż tydzień</button>
+    </form>
+</div>
+
+{% if selected_group %}
+<div class="card">
+    <h3>Tydzień – {{ selected_group }}</h3>
+    <div class="week-navigation">
+        <a class="btn secondary"
+           href="{{ url_for('trainer_attendance', group=selected_group, date=previous_week) }}">
+            &larr; Poprzedni tydzień
+        </a>
+        <strong>{{ week_start }} – {{ week_end }}</strong>
+        <a class="btn secondary"
+           href="{{ url_for('trainer_attendance', group=selected_group, date=next_week) }}">
+            Następny tydzień &rarr;
+        </a>
+    </div>
+</div>
+
+<div class="week-days">
+{% for day in weekly_days %}
+    <section class="card week-day {% if day.schedules or day.sessions %}has-training{% endif %}">
+        <h3>
+            {{ day.label }}
+            <span class="week-day-date">{{ day.date }}</span>
+        </h3>
+
+        {% if day.schedules %}
+            {% for schedule in day.schedules %}
+                {% set ns = namespace(existing=None) %}
+                {% for training in day.sessions %}
+                    {% if training.start_time == schedule.start_time %}
+                        {% set ns.existing = training %}
+                    {% endif %}
+                {% endfor %}
+
+                <div class="training-item">
+                    <div class="training-time">
+                        {{ schedule.start_time }}–{{ schedule.end_time }}
+                    </div>
+
+                    {% if ns.existing %}
+                        {% if ns.existing.status == 'cancelled' %}
+                            <div class="training-meta">
+                                <span class="training-status cancelled">Trening odwołany</span>
+                            </div>
+                        {% else %}
+                            <div class="training-meta">
+                                <span class="training-status">Trening utworzony</span>
+                            </div>
+                        {% endif %}
+                        <a class="btn secondary training-action"
+                           href="{{ url_for('trainer_attendance', group=selected_group, date=day.date, session_id=ns.existing.id) }}">
+                            Otwórz frekwencję
+                        </a>
+                    {% else %}
+                        <span class="training-status">Do utworzenia</span>
+                        <form method="post">
+                            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                            <input type="hidden" name="action" value="create_session">
+                            <input type="hidden" name="group" value="{{ selected_group }}">
+                            <input type="hidden" name="date" value="{{ day.date }}">
+                            <input type="hidden" name="schedule_id" value="{{ schedule.id }}">
+                            <button type="submit" class="training-action">
+                                Utwórz trening i otwórz frekwencję
+                            </button>
+                        </form>
+                    {% endif %}
+                </div>
+            {% endfor %}
+        {% else %}
+            <p class="week-empty">Brak treningu w harmonogramie na ten dzień.</p>
+        {% endif %}
+
+        {% for training in day.sessions %}
+            {% set ns = namespace(planned=False) %}
+            {% for schedule in day.schedules %}
+                {% if schedule.start_time == training.start_time %}
+                    {% set ns.planned = True %}
+                {% endif %}
+            {% endfor %}
+
+            {% if not ns.planned %}
+                <div class="training-item">
+                    <div class="training-time">
+                        {{ training.start_time }}–{{ training.end_time }}
+                    </div>
+                    {% if training.status == 'cancelled' %}
+                        <span class="training-status cancelled">Trening odwołany</span>
+                    {% else %}
+                        <span class="training-status">Trening utworzony</span>
+                    {% endif %}
+                    <a class="btn secondary training-action"
+                       href="{{ url_for('trainer_attendance', group=selected_group, date=day.date, session_id=training.id) }}">
+                        Otwórz frekwencję
+                    </a>
+                </div>
+            {% endif %}
+        {% endfor %}
+    </section>
+{% endfor %}
+</div>
+{% endif %}
+
+{% if selected_session %}
+<div class="card">
+    <h3>Lista obecności</h3>
+    <p>
+        <strong>{{ selected_session.group_name }}</strong> |
+        {{ selected_date }} |
+        {{ selected_session.start_time }}–{{ selected_session.end_time }}
+    </p>
+
+    {% if selected_session.status == 'cancelled' %}
+        <p class="error">Ten trening został odwołany. Nie można zapisać frekwencji.</p>
+    {% else %}
+        <form method="post">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="save_attendance">
+            <input type="hidden" name="group" value="{{ selected_group }}">
+            <input type="hidden" name="date" value="{{ selected_date }}">
+            <input type="hidden" name="session_id" value="{{ selected_session.id }}">
+
+            {% if attendance_players %}
+            <div style="overflow-x:auto;">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Zawodnik</th>
+                            <th>Status obecności</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                    {% for player in attendance_players %}
+                        <tr>
+                            <td>{{ player.last_name }} {{ player.first_name }}</td>
+                            <td>
+                                <select name="status_{{ player.id }}">
+                                    <option value="">Nie oznaczono</option>
+                                    <option value="present" {% if player.status == 'present' %}selected{% endif %}>Obecny</option>
+                                    <option value="absent" {% if player.status == 'absent' %}selected{% endif %}>Nieobecny</option>
+                                    <option value="excused" {% if player.status == 'excused' %}selected{% endif %}>Usprawiedliwiony</option>
+                                </select>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% else %}
+                <p class="muted">Brak aktywnych zawodników przypisanych do tej grupy.</p>
+            {% endif %}
+
+            <button type="submit">Zapisz frekwencję</button>
+        </form>
+
+        <hr>
+        <h3>Goście z innych grup</h3>
+
+        {% if guest_players %}
+            <table>
+                <thead>
+                    <tr><th>Zawodnik</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                {% for player in guest_players %}
+                    <tr>
+                        <td>{{ player.last_name }} {{ player.first_name }}</td>
+                        <td>
+                            {% if player.status == 'present' %}Obecny
+                            {% elif player.status == 'absent' %}Nieobecny
+                            {% else %}Usprawiedliwiony{% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        {% else %}
+            <p class="muted">Nie dodano gości.</p>
+        {% endif %}
+
+        {% if other_players %}
+        <form method="post">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="add_guest">
+            <input type="hidden" name="group" value="{{ selected_group }}">
+            <input type="hidden" name="date" value="{{ selected_date }}">
+            <input type="hidden" name="session_id" value="{{ selected_session.id }}">
+
+            <label>Dodaj zawodnika jako gościa</label>
+            <select name="player_id" required>
+                <option value="">Wybierz zawodnika</option>
+                {% for player in other_players %}
+                    <option value="{{ player.id }}">{{ player.last_name }} {{ player.first_name }}</option>
+                {% endfor %}
+            </select>
+
+            <label>Status</label>
+            <select name="guest_status" required>
+                <option value="present">Obecny</option>
+                <option value="absent">Nieobecny</option>
+                <option value="excused">Usprawiedliwiony</option>
+            </select>
+
+            <button type="submit">Dodaj gościa</button>
+        </form>
+        {% endif %}
+
+        <hr>
+        <form method="post" onsubmit="return confirm('Czy na pewno oznaczyć ten trening jako odwołany?');">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="cancel_session">
+            <input type="hidden" name="group" value="{{ selected_group }}">
+            <input type="hidden" name="date" value="{{ selected_date }}">
+            <input type="hidden" name="session_id" value="{{ selected_session.id }}">
+            <button type="submit" class="secondary">Oznacz trening jako odwołany</button>
+        </form>
+    {% endif %}
+</div>
+{% endif %}
+
+<div class="card">
+    <a class="btn secondary" href="{{ url_for('trainer_dashboard') }}">Powrót do panelu trenera</a>
+</div>
+
+{% endblock %}

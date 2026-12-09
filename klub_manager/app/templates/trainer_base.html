@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel trenera - LUKS Orzeł Lipno</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f8;color:#24344b;font-family:Arial,sans-serif}
+header{background:linear-gradient(120deg,#172b43 0%,#3b2026 65%,#a51e2d 100%);color:white;padding:25px 22px;border-bottom:5px solid #f3c623}
+.brand{max-width:1100px;margin:auto}
+header h1{margin:0;font-size:27px;letter-spacing:1px;color:#fff}
+header .club{color:#ffd52a;font-size:21px;font-weight:bold;margin-top:7px}
+header .subtitle{color:#f3f4f6;margin-top:5px}
+nav{display:flex;gap:10px;flex-wrap:wrap;margin-top:19px}
+nav a,nav button{color:#fff;text-decoration:none;padding:10px 14px;background:#ffffff2b;border:1px solid #ffffff55;border-radius:8px;font-weight:bold;cursor:pointer}
+nav a:hover,nav button:hover{background:#f3c623;color:#222;border-color:#f3c623}
+nav form{display:inline}
+main{max-width:1100px;margin:auto;padding:22px}
+h2{margin-top:5px;color:#173452;font-size:26px}
+h3{color:#173452;font-size:20px}
+.card{background:#fff;color:#24344b;border-radius:13px;padding:20px;margin-bottom:16px;box-shadow:0 3px 12px #172b4320;border-top:3px solid #f3c623}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:15px}
+button,.btn{display:inline-block;background:#b51f32;color:white;border:0;padding:11px 16px;border-radius:8px;text-decoration:none;cursor:pointer;font-size:14px;font-weight:bold}
+button:hover,.btn:hover{background:#8e1828}
+.secondary{background:#475569}
+input,select{width:100%;padding:11px;border:1px solid #b8c5d3;border-radius:7px;margin:6px 0 15px;font-size:15px;color:#24344b;background:#fff}
+label{font-weight:bold;font-size:14px;color:#24344b}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:12px;border-bottom:1px solid #e0e6ed;color:#24344b}
+th{background:#f8f1d9;color:#263238}
+td a{color:#a51e2d;font-weight:bold}
+.notice{padding:12px;background:#e4f4e9;color:#185b32;border-radius:8px;margin-bottom:12px}
+.error{background:#ffe5e5;color:#8e1828}
+.muted{color:#53657a;font-weight:500}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+
+/* Kalendarz tygodniowy frekwencji */
+.week-navigation{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px}
+.week-navigation strong{text-align:center;color:#173452;font-size:16px}
+.week-navigation a{text-align:center}
+.week-days{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.week-day{margin:0;border-top:4px solid #cbd5e1;min-width:0}
+.week-day.has-training{border-top-color:#f3c623}
+.week-day h3{margin:0 0 14px;padding-bottom:10px;border-bottom:1px solid #e5eaf0}
+.week-day-date{display:block;color:#64748b;font-size:13px;font-weight:normal;margin-top:4px}
+.week-empty{padding:12px;background:#f5f7fa;border-radius:8px;color:#64748b}
+.training-item{padding:13px;margin:0 0 10px;border:1px solid #e1e7ee;border-radius:10px;background:#fbfcfe}
+.training-time{font-size:18px;font-weight:bold;color:#173452;margin-bottom:9px}
+.training-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}
+.training-status{display:inline-block;padding:5px 9px;border-radius:20px;background:#e8eef5;color:#475569;font-size:12px;font-weight:bold}
+.training-status.cancelled{background:#ffe5e5;color:#8e1828}
+.training-action{width:100%;text-align:center;margin-top:7px}
+.training-item form{margin:0}
+.week-navigation .btn{white-space:normal}
+@media(max-width:650px){
+.week-days{grid-template-columns:1fr}
+.week-navigation{grid-template-columns:1fr 1fr}
+.week-navigation strong{grid-column:1/-1;grid-row:1}
+.week-navigation a{font-size:13px;padding:10px 7px}
+.training-time{font-size:17px}
+}
+
+@media(max-width:600px){
+header{padding:18px 14px}
+header h1{font-size:23px}
+header .club{font-size:18px}
+main{padding:12px}
+th,td{padding:8px;font-size:13px}
+.card{padding:15px}
+h2{font-size:23px}
+}
+</style>
+</head>
+<body>
+<header>
+<div class="brand">
+<h1>⚽ PANEL TRENERA</h1>
+<div class="club">LUKS ORZEŁ LIPNO ❤️💛</div>
+<div class="subtitle">Frekwencja i organizacja treningów</div>
+<nav>
+<a href="{{ url_for('trainer_dashboard') }}">Panel trenera</a>
+<a href="{{ url_for('trainer_schedule') }}">📅 Harmonogram</a>
+<a href="{{ url_for('trainer_attendance') }}">📋 Frekwencja</a>
+<form method="post" action="{{ url_for('logout') }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<button type="submit" class="secondary">Wyloguj</button>
+</form>
+</nav>
+</div>
+</header>
+<main>
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% for category,message in messages %}
+<div class="notice {% if category=='error' %}error{% endif %}">{{ message }}</div>
+{% endfor %}
+{% endwith %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

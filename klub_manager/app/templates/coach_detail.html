@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="actions" style="justify-content:space-between">
+    <h2>{{ coach.first_name }} {{ coach.last_name }}</h2>
+    {% if is_admin %}
+    <a class="btn" href="{{ url_for('coach_edit', coach_id=coach.id) }}">Edytuj dane</a>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h3>Dane trenera</h3>
+    <div class="grid">
+        <div><span class="muted">Imię i nazwisko</span><p><b>{{ coach.first_name }} {{ coach.last_name }}</b></p></div>
+        <div><span class="muted">Telefon</span><p>{{ coach.phone or '—' }}</p></div>
+        <div><span class="muted">E-mail</span><p>{{ coach.email or '—' }}</p></div>
+        <div><span class="muted">Stawka godzinowa</span><p><b>{{ coach.hourly_rate|money }}</b></p></div>
+        <div><span class="muted">Status</span><p><b>{{ 'Aktywny' if coach.active else 'Nieaktywny' }}</b></p></div>
+    </div>
+
+    <hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+
+    <h3>Grupy treningowe</h3>
+    {% if groups %}
+    <ul>
+        {% for group in groups %}
+        <li>{{ group }}</li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">Nie przypisano jeszcze grup treningowych.</p>
+    {% endif %}
+
+    <hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+
+    <h3>Licencja trenerska</h3>
+    <div class="grid">
+        <div><span class="muted">Rodzaj licencji</span><p><b>{{ coach.license_type }}</b></p></div>
+        <div><span class="muted">Numer licencji</span><p>{{ coach.license_number or '—' }}</p></div>
+        <div><span class="muted">Data uzyskania</span><p>{{ coach.license_obtained_date or '—' }}</p></div>
+        <div><span class="muted">Data ważności</span><p>{{ coach.license_expiry_date or '—' }}</p></div>
+    </div>
+
+    {% if is_admin %}
+        {% if coach.license_file %}
+        <p>Dokument: <b>{{ coach.license_filename or 'Dokument licencji' }}</b></p>
+        <a class="btn secondary" href="{{ url_for('coach_license_download', coach_id=coach.id) }}">Pobierz dokument licencji</a>
+        {% else %}
+        <p class="muted">Nie dodano skanu dokumentu licencji.</p>
+        {% endif %}
+    {% endif %}
+
+    <hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+
+    <h3>Dodatkowe kwalifikacje i kursy</h3>
+    <p style="white-space:pre-wrap">{{ coach.additional_qualifications or '—' }}</p>
+
+    <hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+
+    <h3>Zdjęcie trenera</h3>
+    {% if coach.photo %}
+    <img class="player-photo" src="{{ url_for('coach_photo', filename=coach.photo) }}" alt="Zdjęcie trenera">
+    {% else %}
+    <p class="muted">Nie dodano jeszcze zdjęcia.</p>
+    {% endif %}
+
+    <hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+
+    <h3>Dodatkowe informacje</h3>
+    <p style="white-space:pre-wrap">{{ coach.additional_info or '—' }}</p>
+</div>
+
+{% if is_admin %}
+<div class="card">
+    <h3>Zmiana statusu trenera</h3>
+    {% if coach.active %}
+    <p class="muted">Dezaktywacja ukryje trenera na liście aktywnych. Dane i przypisania do grup pozostaną zachowane.</p>
+    <form method="post" action="{{ url_for('coach_deactivate', coach_id=coach.id) }}"
+          onsubmit="return confirm('Czy na pewno dezaktywować trenera?')">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <button class="danger">Dezaktywuj trenera</button>
+    </form>
+    {% else %}
+    <p class="muted">Trener jest nieaktywny. Możesz przywrócić go do aktywnej kartoteki.</p>
+    <form method="post" action="{{ url_for('coach_activate', coach_id=coach.id) }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <button>Aktywuj trenera</button>
+    </form>
+    {% endif %}
+</div>
+{% endif %}
+
+<div class="actions">
+    <a class="btn secondary" href="{{ url_for('coaches', inactive=1) if not coach.active else url_for('coaches') }}">Powrót do trenerów</a>
+</div>
+
+{% endblock %}

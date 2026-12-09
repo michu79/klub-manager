@@ -1,0 +1,12 @@
+{% extends "trainer_base.html" %}
+{% block content %}
+<div class="card">
+    <h2>{{ page_title }}</h2>
+    <p>Ten moduł jest w przygotowaniu.</p>
+    {% if group_name %}
+        <p><strong>Grupa:</strong> {{ group_name }}</p>
+    {% endif %}
+    <p class="muted">Dostęp będzie ograniczony do grup przypisanych do Twojego konta.</p>
+    <a class="btn secondary" href="{{ url_for('trainer_dashboard') }}">Powrót do panelu</a>
+</div>
+{% endblock %}

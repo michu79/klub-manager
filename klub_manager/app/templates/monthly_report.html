@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Rozliczenia miesięczne</h2>
+
+<div class="card">
+    <form method="get" action="{{ url_for('monthly_report') }}">
+        <label for="month"><b>Wybierz miesiąc rozliczenia</b></label>
+        <select name="month" id="month" onchange="this.form.submit()">
+            {% for item in month_options %}
+            <option value="{{ item.value }}"
+                {% if item.value == selected_month %}selected{% endif %}>
+                {{ item.label }}
+            </option>
+            {% endfor %}
+        </select>
+        <noscript><button type="submit">Pokaż miesiąc</button></noscript>
+    </form>
+</div>
+
+<h3>Podsumowanie — {{ selected_month[5:7] }}.{{ selected_month[:4] }}</h3>
+
+<div class="grid">
+    <div class="card">
+        <span class="muted">Wymagane składki</span>
+        <h2>{{ required|money }}</h2>
+    </div>
+    <div class="card">
+        <span class="muted">Rozliczono na ten miesiąc</span>
+        <h2>{{ allocated|money }}</h2>
+    </div>
+    <div class="card">
+        <span class="muted">Pozostało do zapłaty</span>
+        <h2>{{ arrears|money }}</h2>
+    </div>
+</div>
+
+<div class="card">
+    <h3>Zawodnicy z nieopłaconą składką</h3>
+    {% if arrears_list %}
+    <div style="overflow-x:auto">
+        <table>
+            <tr>
+                <th>Zawodnik</th>
+                <th>Brakuje do zapłaty</th>
+            </tr>
+            {% for player in arrears_list %}
+            <tr>
+                <td>{{ player.first_name }} {{ player.last_name }}</td>
+                <td><b>{{ player.amount|money }}</b></td>
+            </tr>
+            {% endfor %}
+        </table>
+    </div>
+    {% else %}
+    <p class="muted">Wszyscy zawodnicy mają opłacony wybrany miesiąc.</p>
+    {% endif %}
+</div>
+
+<p class="muted">
+Wpłaty otrzymane pokazują pieniądze zaksięgowane w wybranym miesiącu.
+Rozliczenie pokazuje kwoty przypisane konkretnie do składek za ten miesiąc.
+Przedpłaty na inne miesiące nie pomniejszają zaległości.
+</p>
+{% endblock %}

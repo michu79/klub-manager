@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="actions" style="justify-content:space-between">
+<h2>{{ player.first_name }} {{ player.last_name }}</h2>
+{% if is_admin %}
+<a class="btn" href="{{ url_for('player_edit',player_id=player.id) }}">Edytuj dane</a>
+{% endif %}
+</div>
+
+<div class="card">
+<h3>Dane zawodnika</h3>
+<div class="grid">
+<div><span class="muted">Imię i nazwisko</span><p><b>{{ player.first_name }} {{ player.last_name }}</b></p></div>
+<div><span class="muted">Data urodzenia</span><p>{{ player.birth_date or '—' }}</p></div>
+<div><span class="muted">Grupa treningowa</span><p>{{ player.group_name or '—' }}</p></div>
+<div><span class="muted">Składka miesięczna</span><p><b>{{ player.monthly_fee|money }}</b></p>{% if player.fee_exempt %}<p><b>Zwolniony z opłaty</b></p>{% endif %}</div>
+</div>
+<hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+<h3>Dane rodzica</h3>
+<p>Rodzic: <b>{{ player.parent_name or '—' }}</b></p>
+<p>Telefon: {{ player.phone or '—' }}</p>
+<p>E-mail: {{ player.email or '—' }}</p>
+<hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+<h3>Zdjęcie zawodnika</h3>
+{% if player.photo %}
+<img class="player-photo" src="{{ url_for('photo',filename=player.photo) }}" alt="Zdjęcie zawodnika">
+{% else %}
+<p class="muted">Nie dodano jeszcze zdjęcia.</p>
+{% endif %}
+</div>
+
+{% if is_admin %}
+<div class="card">
+<h3>Umowa zawodnika</h3>
+<p>Status:
+{% if player.contract_signed and player.contract_file %}
+<b style="color:green">Umowa podpisana</b>
+{% else %}
+<b style="color:#b51f32">Brak podpisanej umowy</b>
+{% endif %}
+</p>
+
+{% if player.contract_file %}
+<p>Dokument: <b>{{ player.contract_filename or 'Umowa zawodnika' }}</b></p>
+<a class="btn secondary" href="{{ url_for('contract_download', player_id=player.id) }}">Pobierz umowę</a>
+{% else %}
+<p class="muted">Nie dodano jeszcze dokumentu umowy.</p>
+{% endif %}
+
+<form method="post" enctype="multipart/form-data"
+action="{{ url_for('contract_upload', player_id=player.id) }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<label>Załącz umowę (PDF, JPG lub PNG, maks. 10 MB)</label>
+<input type="file" name="contract"
+accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png">
+<label style="display:flex;align-items:center;gap:8px;margin:12px 0">
+<input type="checkbox" name="contract_signed" value="1"
+style="width:auto" {% if player.contract_signed %}checked{% endif %}>
+Umowa podpisana
+</label>
+<button type="submit">Zapisz umowę</button>
+</form>
+</div>
+{% endif %}
+
+<div class="card">
+<h3>Frekwencja zawodnika</h3>
+
+<h4>Statystyki miesięczne</h4>
+{% if attendance_monthly %}
+<table>
+<tr>
+<th>Miesiąc</th>
+<th>Obecności</th>
+<th>Nieobecności</th>
+<th>Usprawiedliwione</th>
+<th>Frekwencja</th>
+</tr>
+{% for a in attendance_monthly %}
+<tr>
+<td>{{ a.month }}</td>
+<td>{{ a.present }}</td>
+<td>{{ a.absent }}</td>
+<td>{{ a.excused }}</td>
+<td><b>{% if a.percentage is not none %}{{ a.percentage }}%{% else %}—{% endif %}</b></td>
+</tr>
+{% endfor %}
+</table>
+<p class="muted">Nieobecności usprawiedliwione nie obniżają frekwencji. Treningi odwołane nie są uwzględniane.</p>
+{% else %}
+<p class="muted">Brak zapisanych statystyk frekwencji.</p>
+{% endif %}
+
+<h4>Podsumowanie całego okresu</h4>
+<div class="grid">
+<div><span class="muted">Obecności</span><p><b>{{ attendance_total.present }}</b></p></div>
+<div><span class="muted">Nieobecności</span><p><b>{{ attendance_total.absent }}</b></p></div>
+<div><span class="muted">Usprawiedliwione</span><p><b>{{ attendance_total.excused }}</b></p></div>
+<div><span class="muted">Łączna frekwencja</span><p><b>{% if attendance_total.percentage is not none %}{{ attendance_total.percentage }}%{% else %}—{% endif %}</b></p></div>
+</div>
+
+<hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+<h4>Frekwencja tygodniowa</h4>
+{% if attendance_weekly %}
+<table>
+<tr>
+<th>Tydzień</th>
+<th>Obecności</th>
+<th>Nieobecności</th>
+<th>Usprawiedliwione</th>
+<th>Frekwencja</th>
+</tr>
+{% for w in attendance_weekly %}
+<tr>
+<td>{{ w.start }} – {{ w.end }}</td>
+<td>{{ w.present }}</td>
+<td>{{ w.absent }}</td>
+<td>{{ w.excused }}</td>
+<td><b>{{ w.percentage }}%</b></td>
+</tr>
+{% endfor %}
+</table>
+<p class="muted">Dwie obecności w tygodniu oznaczają 100% frekwencji. Kolejne treningi nie zwiększają wyniku. Wszystkie grupy zawodnika są liczone łącznie.</p>
+{% else %}
+<p class="muted">Brak zapisanej frekwencji tygodniowej.</p>
+{% endif %}
+
+<hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
+<h4>Historia treningów</h4>
+{% if attendance_history %}
+<table>
+<tr>
+<th>Data</th>
+<th>Godzina</th>
+<th>Grupa</th>
+<th>Status</th>
+</tr>
+{% for a in attendance_history %}
+<tr>
+<td>{{ a.training_date }}</td>
+<td>{{ a.start_time }}–{{ a.end_time }}</td>
+<td>{{ a.group_name }}{% if a.is_guest %} <span class="muted">(gość)</span>{% endif %}</td>
+<td>
+{% if a.status == 'present' %}
+<b style="color:green">Obecny</b>
+{% elif a.status == 'absent' %}
+<b style="color:#b51f32">Nieobecny</b>
+{% elif a.status == 'excused' %}
+Usprawiedliwiony
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</table>
+{% else %}
+<p class="muted">Brak zapisanej historii treningów.</p>
+{% endif %}
+</div>
+
+<div class="card">
+<h3>Rozliczenie składek</h3>
+<div class="grid">
+<div><span class="muted">Zaległość</span><p><b>{{ arrears|money }}</b></p></div>
+<div><span class="muted">Nadpłata</span><p><b>{{ overpayment|money }}</b></p></div>
+</div>
+{% if player.fee_exempt %}
+<p class="muted">Zawodnik jest zwolniony z opłat.</p>
+{% elif charges %}
+<table>
+<tr><th>Miesiąc</th><th>Należność</th><th>Zapłacono</th><th>Pozostało</th></tr>
+{% for c in charges %}
+<tr>
+<td>{{ c.month }}</td>
+<td>{{ c.amount|money }}</td>
+<td>{{ c.paid|money }}</td>
+<td><b>{{ c.remaining|money }}</b></td>
+</tr>
+{% endfor %}
+</table>
+{% else %}
+<p class="muted">Brak naliczonych składek.</p>
+{% endif %}
+</div>
+
+<div class="card">
+<div class="actions" style="justify-content:space-between;align-items:center">
+<h3>Historia wpłat</h3>
+{% if is_admin %}
+<a class="btn" href="{{ url_for('payment_new', player_id=player.id) }}">+ Dodaj wpłatę</a>
+{% endif %}
+</div>
+{% if payments %}
+<table>
+<tr>
+<th>Data</th>
+<th>Kwota</th>
+<th>Opis</th>
+{% if is_admin %}<th>Akcje</th>{% endif %}
+</tr>
+{% for p in payments %}
+<tr>
+<td>{{ p.payment_date }}</td>
+<td>{{ p.amount|money }}</td>
+<td>{{ p.description or '—' }}</td>
+{% if is_admin %}
+<td>
+{% if p.is_family_payment %}
+<span class="muted">Wpłata rodzinna – zarządzana w zakładce Rodziny</span>
+{% else %}
+<a class="btn secondary" href="{{ url_for('payment_edit', player_id=player.id, payment_id=p.id) }}">Edytuj</a>
+{% endif %}
+</td>
+{% endif %}
+</tr>
+{% endfor %}
+</table>
+{% else %}
+<p class="muted">Brak zarejestrowanych wpłat. Moduł rozliczeń przygotujemy w kolejnym etapie.</p>
+{% endif %}
+</div>
+
+{% if is_admin %}
+<div class="card">
+<h3>Dezaktywacja zawodnika</h3>
+<p class="muted">Zawodnik zniknie z aktywnej listy, ale jego dane pozostaną w bazie.</p>
+<form method="post" action="{{ url_for('player_deactivate',player_id=player.id) }}" onsubmit="return confirm('Czy na pewno dezaktywować zawodnika?')">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<button class="danger">Dezaktywuj zawodnika</button>
+</form>
+</div>
+{% endif %}
+{% endblock %}

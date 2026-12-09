@@ -1,0 +1,20 @@
+name: Klub Manager
+version: "1.2.0"
+slug: klub_manager
+description: System zarządzania klubem sportowym, zawodnikami i składkami
+startup: application
+boot: auto
+init: false
+arch:
+  - aarch64
+ingress: true
+ingress_port: 8099
+map:
+  - type: share
+    read_only: false
+panel_icon: mdi:trophy
+panel_title: Klub Manager
+
+ports:
+  8099/tcp: 8098
+webui: "http://[HOST]:[PORT:8099]"

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zarządzanie klubem - LUKS Orzeł Lipno</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f8;color:#24344b;font-family:Arial,sans-serif}
+header{background:linear-gradient(120deg,#172b43 0%,#3b2026 65%,#a51e2d 100%);color:white;padding:25px 22px;border-bottom:5px solid #f3c623}
+.brand{max-width:1100px;margin:auto}
+header h1{margin:0;font-size:29px;letter-spacing:1px;color:#fff}
+header .club{color:#ffd52a;font-size:21px;font-weight:bold;margin-top:7px}
+header .subtitle{color:#f3f4f6;margin-top:5px}
+nav{display:flex;gap:10px;flex-wrap:wrap;margin-top:19px}
+nav a{color:#fff;text-decoration:none;padding:10px 14px;background:#ffffff2b;border:1px solid #ffffff55;border-radius:8px;font-weight:bold}
+nav a:hover{background:#f3c623;color:#222;border-color:#f3c623}
+nav button{border:1px solid #ffffff55}
+main{max-width:1100px;margin:auto;padding:22px}
+h2{margin-top:5px;color:#173452;font-size:26px;font-weight:700}
+h3{color:#173452;font-size:20px}
+h4{color:#173452;font-size:17px;margin:18px 0 10px}
+.card{background:#fff;color:#24344b;border-radius:13px;padding:20px;margin-bottom:16px;box-shadow:0 3px 12px #172b4320;border-top:3px solid #f3c623}
+.card p,.card label,.card summary,.card b,.card td{color:#24344b}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:15px}
+button,.btn{display:inline-block;background:#b51f32;color:white;border:0;padding:11px 16px;border-radius:8px;text-decoration:none;cursor:pointer;font-size:14px;font-weight:bold}
+button:hover,.btn:hover{background:#8e1828}
+.secondary{background:#475569}
+.danger{background:#b83d3d}
+input,select{width:100%;padding:11px;border:1px solid #b8c5d3;border-radius:7px;margin:6px 0 15px;font-size:15px;color:#24344b;background:#fff}
+label{font-weight:bold;font-size:14px;color:#24344b}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:12px;border-bottom:1px solid #e0e6ed;color:#24344b}
+th{background:#f8f1d9;color:#263238}
+td a{color:#a51e2d;font-weight:bold}
+.notice{padding:12px;background:#e4f4e9;color:#185b32;border-radius:8px;margin-bottom:12px}
+.error{background:#ffe5e5;color:#8e1828}
+.player-photo{width:100%;max-width:360px;max-height:360px;object-fit:cover;border-radius:12px;background:#e8edf2}
+.muted{color:#53657a;font-weight:500}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+details>summary{color:#173452;font-weight:bold}
+details>summary:hover{color:#a51e2d}
+hr{border:0;border-top:1px solid #dce3eb;margin:18px 0}
+@media(max-width:600px){
+header{padding:18px 14px}
+header h1{font-size:23px}
+header .club{font-size:18px}
+main{padding:12px}
+th,td{padding:8px;font-size:13px}
+.card{padding:15px}
+h2{font-size:23px}
+}
+</style>
+</head>
+<body>
+<header>
+<div class="brand">
+<h1>🏆 ZARZĄDZANIE KLUBEM</h1>
+<div class="club">LUKS ORZEŁ LIPNO ❤️💛</div>
+<div class="subtitle">Dwa sporty. Wspólne barwy.</div>
+<nav>
+<a href="{{ url_for('dashboard') }}">Panel główny</a>
+<a href="{{ url_for('players') }}">Zawodnicy</a>
+<a href="{{ url_for('coaches') }}">⚽ Trenerzy</a>
+<a href="{{ url_for('families') }}">👨‍👩‍👧‍👦 Rodziny</a>
+<a href="{{ url_for('monthly_report') }}">📊 Rozliczenia miesięczne</a>
+<a href="{{ url_for('unpaid_fees') }}">💰 Nieopłacone składki</a>
+{% if is_admin %}
+<a href="{{ url_for('admin_schedule') }}">📅 Harmonogram treningów</a>
+<a href="{{ url_for('player_new') }}">+ Dodaj zawodnika</a>
+<a href="{{ url_for('backup_database') }}">💾 Kopia bazy danych</a>
+<a href="{{ url_for('users') }}">👤 Zarządzanie kontami</a>
+{% endif %}
+<form method="post" action="{{ url_for('logout') }}" style="display:inline">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<button type="submit" class="secondary">Wyloguj</button>
+</form>
+</nav>
+</div>
+</header>
+<main>
+{% with messages = get_flashed_messages(with_categories=true) %}
+{% for category,message in messages %}
+<div class="notice {% if category=='error' %}error{% endif %}">{{ message }}</div>
+{% endfor %}
+{% endwith %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>👤 Zarządzanie kontami</h2>
+
+<div class="card">
+<h3>Dodaj konto</h3>
+<form method="post" action="{{ url_for('users') }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+<label>Login</label>
+<input name="username" required minlength="3" maxlength="32" pattern="[A-Za-z0-9._-]+">
+
+<label>Hasło (minimum 8 znaków)</label>
+<input name="password" type="password" required minlength="8">
+
+<label>Rola</label>
+<select name="role" id="account-role" required>
+<option value="viewer">Podgląd – tylko odczyt</option>
+<option value="admin">Administrator</option>
+<option value="trainer">Trener</option>
+</select>
+
+<div id="coach-field" style="display:none">
+<label>Powiązana kartoteka trenera</label>
+<select name="coach_id" id="coach-id">
+<option value="">-- Wybierz trenera --</option>
+{% for coach in available_coaches %}
+<option value="{{ coach.id }}">{{ coach.last_name }} {{ coach.first_name }}</option>
+{% endfor %}
+</select>
+<p class="muted">Jedna kartoteka trenera może być powiązana tylko z jednym kontem.</p>
+</div>
+
+<button type="submit">Utwórz konto</button>
+</form>
+</div>
+
+<div class="card">
+<h3>Istniejące konta</h3>
+<table>
+<thead><tr><th>Login</th><th>Rola</th><th>Trener</th><th>Status</th><th>Zmiana hasła</th><th>Blokada</th></tr></thead>
+<tbody>
+{% for account in accounts %}
+<tr>
+<td>{{ account.username }}</td>
+<td>
+{% if account.role == 'admin' %}
+Administrator
+{% elif account.role == 'trainer' %}
+Trener
+{% else %}
+Podgląd
+{% endif %}
+</td>
+<td>{{ account.coach_name or '—' }}</td>
+<td>{{ 'Aktywne' if account.active else 'Zablokowane' }}</td>
+<td>
+<form method="post" action="{{ url_for('user_password', user_id=account.id) }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<input type="password" name="password" placeholder="Nowe hasło" required minlength="8">
+<button type="submit">Zmień</button>
+</form>
+</td>
+<td>
+{% if account.id == session.get('user_id') %}
+Bieżące konto
+{% else %}
+<form method="post" action="{{ url_for('user_toggle', user_id=account.id) }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<button type="submit">{{ 'Zablokuj' if account.active else 'Odblokuj' }}</button>
+</form>
+{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+
+<script>
+const roleSelect = document.getElementById('account-role');
+const coachField = document.getElementById('coach-field');
+const coachSelect = document.getElementById('coach-id');
+
+function updateCoachField() {
+    const isTrainer = roleSelect.value === 'trainer';
+    coachField.style.display = isTrainer ? 'block' : 'none';
+    coachSelect.required = isTrainer;
+}
+roleSelect.addEventListener('change', updateCoachField);
+updateCoachField();
+</script>
+{% endblock %}

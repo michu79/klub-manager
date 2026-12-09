@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>{% if player %}Edycja zawodnika{% else %}Nowy zawodnik{% endif %}</h2>
+<div class="card">
+<form method="post" enctype="multipart/form-data">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<div class="grid">
+<div>
+<label>Imię *</label>
+<input name="first_name" required value="{{ player.first_name if player else '' }}">
+</div>
+<div>
+<label>Nazwisko *</label>
+<input name="last_name" required value="{{ player.last_name if player else '' }}">
+</div>
+<div>
+<label>Data urodzenia</label>
+<input type="date" name="birth_date" value="{{ player.birth_date if player else '' }}">
+</div>
+<div>
+<label>Grupa treningowa</label>
+<input name="group_name" placeholder="Np. U10" value="{{ player.group_name if player else '' }}">
+</div>
+<div>
+<label>Imię i nazwisko rodzica</label>
+<input name="parent_name" value="{{ player.parent_name if player else '' }}">
+</div>
+<div>
+<label>Telefon rodzica</label>
+<input name="phone" type="tel" value="{{ player.phone if player else '' }}">
+</div>
+<div>
+<label>E-mail rodzica</label>
+<input name="email" type="email" value="{{ player.email if player else '' }}">
+</div>
+<div>
+<label>Składka miesięczna (zł)</label>
+<input name="monthly_fee" type="number" min="0" step="0.01" value="{{ '%.2f'|format(player.monthly_fee/100) if player else '80.00' }}">
+</div>
+</div>
+<label style="display:flex;align-items:center;gap:8px;margin:12px 0">
+<input type="checkbox" name="fee_exempt" value="1" style="width:auto" {% if player and player.fee_exempt %}checked{% endif %}>
+Zwolniony z opłaty miesięcznej
+</label>
+<label>Zdjęcie zawodnika (JPG, PNG lub WEBP, maks. 5 MB)</label>
+<input type="file" name="photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+{% if player and player.photo %}
+<p>Aktualne zdjęcie:</p>
+<img class="player-photo" src="{{ url_for('photo',filename=player.photo) }}" alt="Zdjęcie zawodnika">
+{% endif %}
+<div class="actions">
+<button type="submit">Zapisz zawodnika</button>
+<a class="btn secondary" href="{{ url_for('players') }}">Anuluj</a>
+</div>
+</form>
+</div>
+{% endblock %}

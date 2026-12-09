@@ -1,0 +1,313 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="actions" style="justify-content:space-between;align-items:center">
+    <h2>Rodziny – promocja rodzinna</h2>
+</div>
+
+{% if is_admin %}
+<div class="card">
+    <h3>Dodaj rodzinę</h3>
+    <form method="post">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+        <label>Nazwa rodziny</label>
+        <input name="name" required placeholder="Np. Rodzina Kowalskich">
+
+        <label>Składka trzeciego dziecka</label>
+        <select name="third_child_fee">
+            <option value="4000">40 zł</option>
+            <option value="0">0 zł</option>
+        </select>
+
+        <button type="submit">Dodaj rodzinę</button>
+    </form>
+</div>
+
+<details class="card" style="margin-top:15px">
+{% endif %}
+    <summary style="cursor:pointer;font-weight:bold">
+        Zasady promocji rodzinnej
+    </summary>
+    <div style="padding-top:12px">
+        <p>Pierwsze dziecko: <b>80 zł</b></p>
+        <p>Drugie dziecko: <b>60 zł</b></p>
+        <p>Trzecie dziecko: <b>40 zł lub 0 zł</b> – według ustawienia rodziny</p>
+        <p>Czwarte i każde kolejne: <b>0 zł</b></p>
+        <p class="muted">
+            Promocja dotyczy aktywnych zawodników z podpisaną umową.
+            Nowe przypisania obowiązują od pierwszego dnia następnego miesiąca.
+        </p>
+    </div>
+</details>
+
+<div class="card">
+    <h3>Utworzone rodziny</h3>
+
+    {% if families %}
+        {% for family in families %}
+        <details style="padding:12px 0;border-bottom:1px solid #ddd">
+            <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+                <b>{{ family.name }}</b>
+                <span class="muted">
+                    {{ family.member_count }} zawodników
+                    · trzecie dziecko: {{ family.third_child_fee|money }}
+                </span>
+            </summary>
+
+            <div style="padding:12px 0 5px">
+
+                {% if is_admin %}
+<details style="margin-bottom:15px">
+                    <summary style="cursor:pointer;font-weight:bold">
+                        Edytuj nazwę i ustawienia rodziny
+                    </summary>
+                    <form method="post"
+                          action="{{ url_for('family_edit', family_id=family.id) }}"
+                          style="padding-top:12px">
+                        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+                        <label>Nazwa rodziny</label>
+                        <input name="name" value="{{ family.name }}" required>
+
+                        <label>Składka trzeciego dziecka</label>
+                        <select name="third_child_fee">
+                            <option value="4000"
+                                {% if family.third_child_fee == 4000 %}selected{% endif %}>
+                                40 zł
+                            </option>
+                            <option value="0"
+                                {% if family.third_child_fee == 0 %}selected{% endif %}>
+                                0 zł
+                            </option>
+                        </select>
+
+                        <button type="submit">Zapisz zmiany</button>
+                    </form>
+                </details>
+{% endif %}
+
+                <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px">
+                    {% if not family.has_current_or_future_members %}
+                        {% if is_admin %}
+<form method="post"
+                              action="{{ url_for('family_archive', family_id=family.id) }}"
+                              onsubmit="return confirm('Zarchiwizować tę rodzinę? Historia wpłat i przypisań pozostanie zachowana.');">
+                            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                            <button type="submit" class="secondary">
+                                Archiwizuj rodzinę
+                            </button>
+                        </form>
+{% endif %}
+                    {% else %}
+                        <span class="muted">
+                            Archiwizacja możliwa po zakończeniu przypisań zawodników.
+                        </span>
+                    {% endif %}
+
+                    {% if not family.has_membership_history and not family.has_payments %}
+                        {% if is_admin %}
+<form method="post"
+                              action="{{ url_for('family_delete', family_id=family.id) }}"
+                              onsubmit="return confirm('Usunąć tę pustą rodzinę bez historii?');">
+                            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                            <button type="submit"
+                                    style="background:#a83232">
+                                Usuń pustą rodzinę
+                            </button>
+                        </form>
+{% endif %}
+                    {% endif %}
+                </div>
+
+                <hr>
+                <h4>Aktualny skład</h4>
+                {% set ns = namespace(found=false) %}
+                {% for member in members %}
+                    {% if member.family_id == family.id %}
+                        {% set ns.found = true %}
+                        <p>
+                            {{ member.position }}.
+                            <b>{{ member.first_name }} {{ member.last_name }}</b>
+                            {% if member.group_name %}
+                                – {{ member.group_name }}
+                            {% endif %}
+                            {% if not member.active %}
+                                <span class="muted">(nieaktywny)</span>
+                            {% elif not member.contract_signed %}
+                                <span class="muted">(brak podpisanej umowy)</span>
+                            {% else %}
+                                <span style="color:green">(spełnia warunki promocji)</span>
+                            {% endif %}
+                        </p>
+                    {% endif %}
+                {% endfor %}
+                {% if not ns.found %}
+                    <p class="muted">Nie przypisano jeszcze zawodników.</p>
+                {% endif %}
+
+                {% if is_admin %}
+                <hr>
+                <h4>Przyjmij wpłatę rodzinną</h4>
+                <p class="muted">
+                    Jedna wpłata zostanie automatycznie rozdzielona
+                    na najstarsze nierozliczone składki dzieci.
+                </p>
+<form method="post"
+                      action="{{ url_for('family_payment_new', family_id=family.id) }}">
+                    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+                    <label>Kwota wpłaty (zł)</label>
+                    <input type="number" name="amount" min="0.01"
+                           step="0.01" required placeholder="Np. 140.00">
+
+                    <label>Data wpłaty</label>
+                    <input type="date" name="payment_date"
+                           value="{{ today }}" max="{{ today }}" required>
+
+                    <label>Opis (opcjonalnie)</label>
+                    <input type="text" name="description"
+                           placeholder="Np. składki za styczeń">
+
+                    <button type="submit">Zapisz wpłatę rodzinną</button>
+                </form>
+{% endif %}
+
+                <h4>Historia wpłat rodzinnych</h4>
+                {% set payment_ns = namespace(found=false) %}
+                {% for payment in family_payments %}
+                    {% if payment.family_id == family.id %}
+                        {% set payment_ns.found = true %}
+                        <div style="padding:10px 0;border-bottom:1px solid #eee">
+                            <b>{{ payment.payment_date }}</b>
+                            – <b>{{ payment.amount|money }}</b>
+                            {% if payment.description %}
+                                <span class="muted">({{ payment.description }})</span>
+                            {% endif %}
+                            {% if payment.distribution %}
+                                <p class="muted">Podział: {{ payment.distribution }}</p>
+                            {% endif %}
+                        </div>
+                    {% endif %}
+                {% endfor %}
+                {% if not payment_ns.found %}
+                    <p class="muted">Brak wpłat rodzinnych.</p>
+                {% endif %}
+
+                {% if is_admin %}
+                <hr>
+                <h4>Ustaw skład rodziny</h4>
+                <p class="muted">
+                    Zaznacz dzieci należące do tej rodziny.
+                    Wpisz kolejność: 1, 2, 3, 4 itd.
+                    Każdy zawodnik może należeć tylko do jednej rodziny.
+                </p>
+<form method="post"
+                      action="{{ url_for('family_members_save', family_id=family.id) }}">
+                    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+                    {% set player_ns = namespace(found=false) %}
+                    {% for p in all_players %}
+                        {% if p.assigned_family_id == family.id or (p.last_name or '')[:3]|lower == (family.name or '')[:3]|lower %}
+                            {% set player_ns.found = true %}
+                            <div style="padding:10px 0;border-bottom:1px solid #eee">
+                            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+                                {% if p.assigned_family_id == family.id %}
+                                    <input type="checkbox" name="player_ids"
+                                           value="{{ p.id }}" checked
+                                           style="width:20px;margin:0">
+                                {% elif p.assigned_family_id %}
+                                    <input type="checkbox" disabled
+                                           style="width:20px;margin:0">
+                                {% else %}
+                                    <input type="checkbox" name="player_ids"
+                                           value="{{ p.id }}"
+                                           style="width:20px;margin:0">
+                                {% endif %}
+
+                                <b>{{ p.first_name }} {{ p.last_name }}</b>
+
+                                {% if p.group_name %}
+                                    <span class="muted">({{ p.group_name }})</span>
+                                {% endif %}
+
+                                {% if p.assigned_family_id and p.assigned_family_id != family.id %}
+                                    <span class="muted">– przypisany do innej rodziny</span>
+                                {% endif %}
+
+                                {% if not p.active %}
+                                    <span class="muted">– nieaktywny</span>
+                                {% elif not p.contract_signed %}
+                                    <span class="muted">– brak podpisanej umowy</span>
+                                {% endif %}
+
+                                <label style="margin-left:auto;min-width:115px">
+                                    Kolejność
+                                    <input type="number"
+                                           name="position_{{ p.id }}"
+                                           min="1"
+                                           value="{% if p.assigned_family_id == family.id %}{{ p.family_position }}{% endif %}"
+                                           placeholder="Nr"
+                                           style="width:75px;margin:3px 0">
+                                </label>
+                            </div>
+                            </div>
+                        {% endif %}
+                    {% endfor %}
+
+                    {% if not player_ns.found %}
+                        <p class="muted">Brak zawodników z nazwiskiem zaczynającym się od „{{ (family.name or '')[:3] }}”.</p>
+                    {% endif %}
+
+                    <div style="margin-top:15px">
+                        <button type="submit">Zapisz skład rodziny</button>
+                    </div>
+                </form>
+{% endif %}
+            </div>
+        </details>
+        {% endfor %}
+    {% else %}
+        <p class="muted">Nie utworzono jeszcze żadnej aktywnej rodziny.</p>
+    {% endif %}
+</div>
+
+<details class="card" style="margin-top:15px">
+    <summary style="cursor:pointer;font-weight:bold">
+        Zarchiwizowane rodziny ({{ archived_families|length }})
+    </summary>
+
+    <div style="padding-top:12px">
+        {% if archived_families %}
+            {% for family in archived_families %}
+                <div style="display:flex;justify-content:space-between;
+                            align-items:center;gap:12px;flex-wrap:wrap;
+                            padding:12px 0;border-bottom:1px solid #ddd">
+                    <div>
+                        <b>{{ family.name }}</b>
+                        <div class="muted">
+                            Trzecie dziecko: {{ family.third_child_fee|money }}
+                            {% if family.has_membership_history or family.has_payments %}
+                                · zachowana historia
+                            {% else %}
+                                · bez historii
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    {% if is_admin %}
+<form method="post"
+                          action="{{ url_for('family_restore', family_id=family.id) }}">
+                        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                        <button type="submit">Przywróć rodzinę</button>
+                    </form>
+{% endif %}
+                </div>
+            {% endfor %}
+        {% else %}
+            <p class="muted">Nie ma zarchiwizowanych rodzin.</p>
+        {% endif %}
+    </div>
+</details>
+
+{% endblock %}

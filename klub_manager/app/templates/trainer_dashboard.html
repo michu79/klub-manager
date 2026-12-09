@@ -1,0 +1,30 @@
+{% extends "trainer_base.html" %}
+{% block content %}
+<h2>Witaj, {{ coach.first_name }}!</h2>
+
+<div class="card">
+    <h3>Twoje grupy treningowe</h3>
+    {% if groups %}
+        <div class="grid">
+        {% for group in groups %}
+            <div class="card">
+                <h3>{{ group.group_name }}</h3>
+                <p class="muted">Zawodnicy: {{ group.player_count }}</p>
+                <div class="actions">
+                    <a class="btn" href="{{ url_for('trainer_attendance', group=group.group_name) }}">Frekwencja</a>
+                    <a class="btn secondary" href="{{ url_for('trainer_schedule', group=group.group_name) }}">Harmonogram</a>
+                </div>
+            </div>
+        {% endfor %}
+        </div>
+    {% else %}
+        <p>Nie masz jeszcze przypisanych grup treningowych.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <h3>Twoje konto</h3>
+    <p><strong>{{ coach.first_name }} {{ coach.last_name }}</strong></p>
+    <p class="muted">Panel trenera — dostęp wyłącznie do przypisanych grup i frekwencji.</p>
+</div>
+{% endblock %}

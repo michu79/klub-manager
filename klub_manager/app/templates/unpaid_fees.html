@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Nieopłacone składki</h2>
+<div class="card">
+    <form method="get" action="{{ url_for('unpaid_fees') }}">
+        <label for="month">Wybierz miesiąc rozliczenia</label>
+        <select name="month" id="month" onchange="this.form.submit()">
+            {% for item in month_options %}
+            <option value="{{ item.value }}" {% if item.value == selected_month %}selected{% endif %}>
+                {{ item.label }}
+            </option>
+            {% endfor %}
+        </select>
+
+        <label for="group">Grupa treningowa</label>
+        <select name="group" id="group" onchange="this.form.submit()">
+            <option value="">Wszystkie grupy</option>
+            {% for group in group_options %}
+            <option value="{{ group }}" {% if group == selected_group %}selected{% endif %}>
+                {{ group }}
+            </option>
+            {% endfor %}
+        </select>
+
+        <noscript><button type="submit">Pokaż wyniki</button></noscript>
+    </form>
+</div>
+<h3>Podsumowanie — {{ selected_month[5:7] }}.{{ selected_month[:4] }}</h3>
+<div class="grid">
+    <div class="card"><span class="muted">Zawodnicy z zaległością</span><h2>{{ arrears_count }}</h2></div>
+    <div class="card"><span class="muted">Wymagane składki</span><h2>{{ required_total|money }}</h2></div>
+    <div class="card"><span class="muted">Przypisano do składek</span><h2>{{ paid_total|money }}</h2></div>
+    <div class="card"><span class="muted">Łączna zaległość</span><h2>{{ arrears_total|money }}</h2></div>
+</div>
+<div class="card">
+    <h3>Lista zawodników z zaległością</h3>
+    {% if players %}
+    <div style="overflow-x:auto">
+    <table>
+        <tr><th>Zawodnik</th><th>Grupa</th><th>Wymagane</th><th>Wpłacono</th><th>Pozostało</th><th>Szczegóły</th></tr>
+        {% for player in players %}
+        <tr>
+            <td>{{ player.first_name }} {{ player.last_name }}</td>
+            <td>{{ player.group_name or "—" }}</td>
+            <td>{{ player.required|money }}</td>
+            <td>{{ player.paid|money }}</td>
+            <td><b>{{ player.remaining|money }}</b></td>
+            <td><a href="{{ url_for('player_detail', player_id=player.id) }}">Otwórz</a></td>
+        </tr>
+        {% endfor %}
+    </table>
+    </div>
+    {% else %}
+    <p class="muted">Brak zaległości w wybranym miesiącu.</p>
+    {% endif %}
+</div>
+{% endblock %}
