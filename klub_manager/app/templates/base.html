@@ -9,6 +9,10 @@
 body{margin:0;background:#f1f4f8;color:#24344b;font-family:Arial,sans-serif}
 header{background:linear-gradient(120deg,#172b43 0%,#3b2026 65%,#a51e2d 100%);color:white;padding:25px 22px;border-bottom:5px solid #f3c623}
 .brand{max-width:1100px;margin:auto}
+.brand-heading{display:flex;align-items:center;gap:20px}
+.club-logo{width:100px;height:100px;object-fit:contain;flex-shrink:0}
+.brand-text{min-width:0}
+
 header h1{margin:0;font-size:29px;letter-spacing:1px;color:#fff}
 header .club{color:#ffd52a;font-size:21px;font-weight:bold;margin-top:7px}
 header .subtitle{color:#f3f4f6;margin-top:5px}
@@ -43,6 +47,9 @@ details>summary:hover{color:#a51e2d}
 hr{border:0;border-top:1px solid #dce3eb;margin:18px 0}
 @media(max-width:600px){
 header{padding:18px 14px}
+.brand-heading{gap:12px}
+.club-logo{width:70px;height:70px}
+
 header h1{font-size:23px}
 header .club{font-size:18px}
 main{padding:12px}
@@ -55,9 +62,13 @@ h2{font-size:23px}
 <body>
 <header>
 <div class="brand">
+<div class="brand-heading">
+<img class="club-logo" src="{{ url_for('static', filename='orzel-lipno-logo.png') }}" alt="Herb LUKS Orzeł Lipno">
+<div class="brand-text">
 <h1>🏆 ZARZĄDZANIE KLUBEM</h1>
 <div class="club">LUKS ORZEŁ LIPNO ❤️💛</div>
 <div class="subtitle">Dwa sporty. Wspólne barwy.</div>
+</div>
 <nav>
 <a href="{{ url_for('dashboard') }}">Panel główny</a>
 <a href="{{ url_for('players') }}">Zawodnicy</a>
