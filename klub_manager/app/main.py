@@ -1,5 +1,7 @@
 from flask import Flask, render_template, request, redirect, url_for, flash, send_from_directory, session, abort
 import sqlite3
+import csv
+import re
 import os
 import uuid
 import secrets
@@ -45,6 +47,105 @@ def connect():
     db.execute("PRAGMA foreign_keys=ON")
     return db
 
+
+def normalize_import_name(value):
+    value = value.strip()
+    value = value.replace("Ĺ\u0081", "Ł")
+
+    if any(marker in value for marker in ("Ĺ", "Ä", "Å", "Ã")):
+        for encoding in ("cp1252", "cp1250", "latin1"):
+            try:
+                repaired = value.encode(encoding).decode("utf-8")
+                if repaired != value:
+                    value = repaired
+                    break
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                continue
+
+    return value.title()
+
+
+def parse_pzpn_import(raw_text):
+    parsed = []
+    errors = []
+
+    for line_number, original in enumerate(raw_text.splitlines(), 1):
+        line = original.strip().strip("|").strip()
+        if not line:
+            continue
+
+        # Pomijaj nagłówki kopiowane z Excela lub systemu PZPN.
+        header = line.casefold()
+        if "nazwisk" in header and (
+            "numer ewidencyjny" in header or "data urodzenia" in header
+        ):
+            continue
+
+        row = None
+
+        if "," in line:
+            try:
+                fields = next(csv.reader([line]))
+                fields = [field.strip() for field in fields]
+                if len(fields) >= 5:
+                    row = {
+                        "last_name": fields[0],
+                        "first_name": fields[1],
+                        "pzpn_number": fields[2],
+                        "birth_date": fields[3],
+                        "registration_date": fields[4],
+                    }
+            except csv.Error:
+                row = None
+
+        if row is None:
+            match = re.match(
+                r"^\s*(?:\d+\s*[.)]\s*)?(.*?)\s+"
+                r"(\d{5,10})\s+"
+                r"(\d{4}-\d{2}-\d{2})\s+"
+                r"(\d{4}-\d{2}-\d{2})\b",
+                line
+            )
+            if not match:
+                continue
+
+            name_parts = match.group(1).split()
+            if len(name_parts) < 2:
+                errors.append(f"Wiersz {line_number}: nie można odczytać imienia i nazwiska.")
+                continue
+
+            row = {
+                "last_name": name_parts[0],
+                "first_name": " ".join(name_parts[1:]),
+                "pzpn_number": match.group(2),
+                "birth_date": match.group(3),
+                "registration_date": match.group(4),
+            }
+
+        row["last_name"] = normalize_import_name(row["last_name"])
+        row["first_name"] = normalize_import_name(row["first_name"])
+        row["pzpn_number"] = row["pzpn_number"].strip()
+
+        try:
+            datetime.strptime(row["birth_date"], "%Y-%m-%d")
+            datetime.strptime(row["registration_date"], "%Y-%m-%d")
+        except (ValueError, TypeError):
+            errors.append(f"Wiersz {line_number}: nieprawidłowy format daty.")
+            continue
+
+        if not row["last_name"] or not row["first_name"]:
+            errors.append(f"Wiersz {line_number}: brak imienia lub nazwiska.")
+            continue
+
+        if not re.fullmatch(r"\d{5,10}", row["pzpn_number"]):
+            errors.append(f"Wiersz {line_number}: nieprawidłowy numer PZPN.")
+            continue
+
+        parsed.append(row)
+
+    return parsed, errors
+
+
 def init_db():
     with connect() as db:
         db.execute("""
@@ -71,7 +172,9 @@ def init_db():
             "fee_exempt": "INTEGER DEFAULT 0",
             "contract_signed": "INTEGER DEFAULT 0",
             "contract_file": "TEXT",
-            "contract_filename": "TEXT"
+            "contract_filename": "TEXT",
+            "pzpn_number": "TEXT",
+            "pzpn_registration_date": "TEXT"
         }
         for name, definition in migrations.items():
             if name not in columns:
@@ -3232,6 +3335,124 @@ def coach_activate(coach_id):
     return redirect(url_for("coach_detail", coach_id=coach_id))
 
 
+@app.route("/players/import", methods=["GET", "POST"])
+def player_import():
+    with connect() as db:
+        groups = [row["group_name"] for row in db.execute("""
+            SELECT group_name FROM coach_groups
+            UNION
+            SELECT group_name FROM player_groups
+            UNION
+            SELECT TRIM(group_name) AS group_name FROM players
+                WHERE active=1 AND group_name IS NOT NULL AND TRIM(group_name) != ''
+            UNION
+            SELECT group_name FROM training_schedule
+            UNION
+            SELECT group_name FROM training_sessions
+            ORDER BY group_name
+        """).fetchall()]
+
+    raw_text = ""
+    selected_group = ""
+    preview_rows = []
+    errors = []
+    added_count = None
+    assigned_existing_count = 0
+    duplicate_count = 0
+
+    if request.method == "POST":
+        raw_text = request.form.get("raw_text", "")
+        selected_group = request.form.get("group_name", "").strip()
+        action = request.form.get("action", "preview")
+
+        if selected_group not in groups:
+            errors.append("Wybierz prawidłową grupę treningową.")
+        else:
+            parsed, errors = parse_pzpn_import(raw_text)
+            if not parsed and not errors:
+                errors.append("Nie znaleziono żadnych poprawnych zawodników na liście.")
+
+            numbers = list(dict.fromkeys(row["pzpn_number"] for row in parsed))
+            existing_numbers = set()
+            if numbers:
+                placeholders = ",".join("?" for _ in numbers)
+                with connect() as db:
+                    existing_players = {
+                        row["pzpn_number"]: row["id"]
+                        for row in db.execute(
+                            f"""SELECT id, pzpn_number FROM players
+                                WHERE pzpn_number IN ({placeholders})""",
+                            numbers
+                        ).fetchall()
+                    }
+            else:
+                existing_players = {}
+            existing_numbers = set(existing_players)
+
+            seen_numbers = set()
+            for row in parsed:
+                number = row["pzpn_number"]
+                repeated = number in seen_numbers
+                existing = number in existing_numbers
+                seen_numbers.add(number)
+                preview_rows.append({
+                    **row,
+                    "existing": existing,
+                    "repeated": repeated,
+                })
+
+            duplicate_count = sum(1 for row in preview_rows if row["repeated"])
+
+            if action == "import" and not errors:
+                added_count = 0
+                assigned_existing_count = 0
+                imported_numbers = set()
+                now = datetime.now().isoformat(timespec="seconds")
+                with connect() as db:
+                    for row in parsed:
+                        number = row["pzpn_number"]
+                        if number in imported_numbers:
+                            continue
+                        imported_numbers.add(number)
+
+                        if number in existing_players:
+                            result = db.execute("""
+                                INSERT OR IGNORE INTO player_groups (player_id, group_name)
+                                VALUES (?, ?)
+                            """, (existing_players[number], selected_group))
+                            if result.rowcount:
+                                assigned_existing_count += 1
+                            continue
+
+                        cursor = db.execute("""
+                            INSERT INTO players
+                                (first_name, last_name, birth_date, pzpn_number,
+                                 pzpn_registration_date, group_name, monthly_fee,
+                                 fee_exempt, active, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, 8000, 0, 1, ?)
+                        """, (
+                            row["first_name"], row["last_name"], row["birth_date"],
+                            number, row["registration_date"], selected_group, now
+                        ))
+                        db.execute("""
+                            INSERT OR IGNORE INTO player_groups (player_id, group_name)
+                            VALUES (?, ?)
+                        """, (cursor.lastrowid, selected_group))
+                        added_count += 1
+
+    return render_template(
+        "player_import.html",
+        groups=groups,
+        selected_group=selected_group,
+        raw_text=raw_text,
+        preview_rows=preview_rows,
+        errors=errors,
+        added_count=added_count,
+        assigned_existing_count=assigned_existing_count,
+        duplicate_count=duplicate_count,
+    )
+
+
 @app.route("/players/new", methods=["GET", "POST"])
 def player_new():
     if request.method == "POST":
@@ -3251,12 +3472,14 @@ def player_new():
             with connect() as db:
                 db.execute("""
                     INSERT INTO players
-                    (first_name,last_name,birth_date,group_name,parent_name,
-                     phone,email,monthly_fee,fee_exempt,photo,active,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,1,?)
+                    (first_name,last_name,birth_date,pzpn_number,pzpn_registration_date,
+                     group_name,parent_name,phone,email,monthly_fee,fee_exempt,photo,active,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)
                 """, (
                     first, last,
                     request.form.get("birth_date", ""),
+                    request.form.get("pzpn_number", "").strip(),
+                    request.form.get("pzpn_registration_date", ""),
                     request.form.get("group_name", "").strip(),
                     request.form.get("parent_name", "").strip(),
                     request.form.get("phone", "").strip(),
@@ -3744,12 +3967,15 @@ def player_edit(player_id):
             with connect() as db:
                 db.execute("""
                     UPDATE players SET
-                    first_name=?,last_name=?,birth_date=?,group_name=?,
-                    parent_name=?,phone=?,email=?,monthly_fee=?,fee_exempt=?,photo=?
+                    first_name=?,last_name=?,birth_date=?,pzpn_number=?,
+                    pzpn_registration_date=?,group_name=?,parent_name=?,phone=?,
+                    email=?,monthly_fee=?,fee_exempt=?,photo=?
                     WHERE id=?
                 """, (
                     first, last,
                     request.form.get("birth_date", ""),
+                    request.form.get("pzpn_number", "").strip(),
+                    request.form.get("pzpn_registration_date", ""),
                     request.form.get("group_name", "").strip(),
                     request.form.get("parent_name", "").strip(),
                     request.form.get("phone", "").strip(),

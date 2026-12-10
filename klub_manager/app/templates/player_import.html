@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="actions" style="justify-content:space-between;align-items:center">
+    <h2>Import zawodników z PZPN</h2>
+    <a class="btn secondary" href="{{ url_for('players') }}">Powrót do zawodników</a>
+</div>
+
+{% if added_count is not none %}
+<div class="card">
+    <h3>Import zakończony</h3>
+    <p>Dodano nowych zawodników: <strong>{{ added_count }}</strong></p>
+    <p>Istniejących zawodników przypisano do grupy: <strong>{{ assigned_existing_count }}</strong></p>
+    <p>Pominięto powtórzone wpisy z listy: <strong>{{ duplicate_count }}</strong></p>
+    <a class="btn" href="{{ url_for('players') }}">Przejdź do listy zawodników</a>
+</div>
+{% endif %}
+
+<div class="card">
+    <p>Wybierz grupę, a następnie wklej skopiowaną listę zawodników z PZPN lub Excela.</p>
+    <form method="post">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <label>Grupa treningowa *</label>
+        <select name="group_name" required>
+            <option value="">-- Wybierz grupę --</option>
+            {% for group in groups %}
+            <option value="{{ group }}" {% if selected_group == group %}selected{% endif %}>{{ group }}</option>
+            {% endfor %}
+        </select>
+
+        <label style="margin-top:16px">Lista zawodników *</label>
+        <textarea name="raw_text" rows="14" required placeholder="Wklej tutaj listę zawodników...">{{ raw_text }}</textarea>
+
+        <div class="actions">
+            <button type="submit" name="action" value="preview">Pokaż podgląd</button>
+            <a class="btn secondary" href="{{ url_for('players') }}">Anuluj</a>
+        </div>
+    </form>
+</div>
+
+{% if errors %}
+<div class="card">
+    <h3>Uwagi do importu</h3>
+    {% for error in errors %}
+    <p style="color:var(--danger,#c33)">{{ error }}</p>
+    {% endfor %}
+</div>
+{% endif %}
+
+{% if preview_rows %}
+<div class="card">
+    <h3>Podgląd importu</h3>
+    <p>Odczytano pozycji: <strong>{{ preview_rows|length }}</strong>.
+       Duplikaty do pominięcia: <strong>{{ duplicate_count }}</strong>.</p>
+    <div style="overflow-x:auto">
+        <table>
+            <thead>
+                <tr>
+                    <th>Zawodnik</th>
+                    <th>Numer PZPN</th>
+                    <th>Data urodzenia</th>
+                    <th>Data zgłoszenia</th>
+                    <th>Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for p in preview_rows %}
+                <tr>
+                    <td>{{ p.last_name }} {{ p.first_name }}</td>
+                    <td>{{ p.pzpn_number }}</td>
+                    <td>{{ p.birth_date }}</td>
+                    <td>{{ p.registration_date }}</td>
+                    <td>
+                        {% if p.repeated %}
+                        <span class="muted">Powtórzony na liście – pominięty</span>
+                        {% elif p.existing %}
+                        <span class="muted">Już w bazie – sprawdzenie przypisania do grupy</span>
+                        {% else %}
+                        <strong>Nowy zawodnik</strong>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    {% if not errors and added_count is none %}
+    <form method="post" style="margin-top:16px">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <input type="hidden" name="group_name" value="{{ selected_group }}">
+        <textarea name="raw_text" hidden>{{ raw_text }}</textarea>
+        <p>Nowi zawodnicy zostaną dodani, a istniejący przypisani do grupy
+           <strong>{{ selected_group }}</strong>. Nowym zawodnikom zostanie ustawiona
+           składka 80 zł. Dane istniejących zawodników, składki i umowy pozostaną bez zmian.</p>
+        <button type="submit" name="action" value="import"
+                onclick="return confirm('Czy na pewno zatwierdzić import i przypisanie zawodników do wybranej grupy?')">
+            Zatwierdź import i przypisania
+        </button>
+    </form>
+    {% endif %}
+</div>
+{% endif %}
+{% endblock %}

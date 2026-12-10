@@ -3,7 +3,10 @@
 <div class="actions" style="justify-content:space-between;align-items:center">
 <h2>Zawodnicy</h2>
 {% if is_admin %}
+<div class="actions">
+<a class="btn secondary" href="{{ url_for('player_import') }}">Importuj z PZPN</a>
 <a class="btn" href="{{ url_for('player_new') }}">+ Dodaj zawodnika</a>
+</div>
 {% endif %}
 </div>
 <div class="card">

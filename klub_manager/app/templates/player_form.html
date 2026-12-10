@@ -18,6 +18,14 @@
 <input type="date" name="birth_date" value="{{ player.birth_date if player else '' }}">
 </div>
 <div>
+<label>Numer ewidencyjny PZPN</label>
+<input name="pzpn_number" inputmode="numeric" value="{{ player.pzpn_number if player else '' }}">
+</div>
+<div>
+<label>Data zgłoszenia do PZPN</label>
+<input type="date" name="pzpn_registration_date" value="{{ player.pzpn_registration_date if player else '' }}">
+</div>
+<div>
 <label>Grupa treningowa</label>
 <input name="group_name" placeholder="Np. U10" value="{{ player.group_name if player else '' }}">
 </div>
