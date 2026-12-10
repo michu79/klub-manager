@@ -72,8 +72,17 @@
                     <td>
                         {% if p.repeated %}
                         <span class="muted">Powtórzony na liście – pominięty</span>
-                        {% elif p.existing %}
-                        <span class="muted">Już w bazie – sprawdzenie przypisania do grupy</span>
+                        {% elif p.ambiguous %}
+                        <strong style="color:var(--danger,#c33)">Niejednoznaczne dopasowanie – wymaga weryfikacji</strong>
+                        {% elif p.conflict %}
+                        <strong style="color:var(--danger,#c33)">Konflikt danych – import zablokowany</strong>
+                        {% elif p.matched_by == "number" %}
+                        <span class="muted">Istniejący zawodnik – zgodny numer PZPN</span>
+                        {% elif p.matched_by == "personal_data" %}
+                        <span class="muted">Istniejący zawodnik – dopasowanie po imieniu i nazwisku</span>
+                        {% if p.will_update_birth_date %}
+                        <br><strong>Po zatwierdzeniu zostanie uzupełniona data urodzenia: {{ p.birth_date }}</strong>
+                        {% endif %}
                         {% else %}
                         <strong>Nowy zawodnik</strong>
                         {% endif %}
@@ -91,7 +100,10 @@
         <textarea name="raw_text" hidden>{{ raw_text }}</textarea>
         <p>Nowi zawodnicy zostaną dodani, a istniejący przypisani do grupy
            <strong>{{ selected_group }}</strong>. Nowym zawodnikom zostanie ustawiona
-           składka 80 zł. Dane istniejących zawodników, składki i umowy pozostaną bez zmian.</p>
+           składka 80 zł. U istniejących zawodników dopasowanych po imieniu i nazwisku
+           zostanie uzupełniony numer PZPN, data zgłoszenia (jeśli jej brakuje)
+           oraz data urodzenia (jeśli jej brakuje). Pozostałe dane, składki,
+           umowy i zdjęcia pozostaną bez zmian.</p>
         <button type="submit" name="action" value="import"
                 onclick="return confirm('Czy na pewno zatwierdzić import i przypisanie zawodników do wybranej grupy?')">
             Zatwierdź import i przypisania

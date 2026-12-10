@@ -3373,41 +3373,210 @@ def player_import():
                 errors.append("Nie znaleziono żadnych poprawnych zawodników na liście.")
 
             numbers = list(dict.fromkeys(row["pzpn_number"] for row in parsed))
-            existing_numbers = set()
-            if numbers:
-                placeholders = ",".join("?" for _ in numbers)
-                with connect() as db:
-                    existing_players = {
-                        row["pzpn_number"]: row["id"]
-                        for row in db.execute(
-                            f"""SELECT id, pzpn_number FROM players
-                                WHERE pzpn_number IN ({placeholders})""",
-                            numbers
-                        ).fetchall()
+
+            with connect() as db:
+                all_players = db.execute(
+                    "SELECT id, first_name, last_name, birth_date, pzpn_number "
+                    "FROM players"
+                ).fetchall()
+
+            def match_name(value):
+                return re.sub(r"\s+", " ", (value or "").strip()).casefold()
+
+            players_by_number = {}
+            for player in all_players:
+                number = (player["pzpn_number"] or "").strip()
+                if number:
+                    players_by_number.setdefault(number, []).append(player)
+
+            resolutions = {}
+            player_number_claims = {}
+
+            for row in parsed:
+                number = row["pzpn_number"]
+                if number in resolutions:
+                    continue
+
+                exact_players = players_by_number.get(number, [])
+
+                if len(exact_players) > 1:
+                    resolutions[number] = {
+                        "player": None,
+                        "matched_by": None,
+                        "ambiguous": False,
+                        "conflict": True,
+                        "candidates": exact_players,
                     }
-            else:
-                existing_players = {}
-            existing_numbers = set(existing_players)
+                    continue
+
+                exact_player = exact_players[0] if exact_players else None
+
+                if exact_player:
+                    resolutions[number] = {
+                        "player": exact_player,
+                        "matched_by": "number",
+                        "ambiguous": False,
+                        "conflict": False,
+                        "candidates": [],
+                    }
+                    continue
+
+                imported_first = match_name(row["first_name"])
+                imported_last = match_name(row["last_name"])
+
+                name_candidates = [
+                    player for player in all_players
+                    if match_name(player["first_name"]) == imported_first
+                    and match_name(player["last_name"]) == imported_last
+                ]
+
+                candidates = [
+                    player for player in name_candidates
+                    if not (player["birth_date"] or "").strip()
+                    or player["birth_date"] == row["birth_date"]
+                ]
+
+                if len(candidates) > 1 or (
+                    len(candidates) == 1
+                    and not (candidates[0]["birth_date"] or "").strip()
+                    and len(name_candidates) > 1
+                ):
+                    resolutions[number] = {
+                        "player": None,
+                        "matched_by": None,
+                        "ambiguous": True,
+                        "conflict": False,
+                        "candidates": name_candidates,
+                    }
+                elif len(candidates) == 1:
+                    candidate = candidates[0]
+                    other_number = candidate["pzpn_number"]
+
+                    if other_number and other_number != number:
+                        resolutions[number] = {
+                            "player": candidate,
+                            "matched_by": None,
+                            "ambiguous": False,
+                            "conflict": True,
+                            "candidates": [candidate],
+                        }
+                    else:
+                        resolutions[number] = {
+                            "player": candidate,
+                            "matched_by": "personal_data",
+                            "ambiguous": False,
+                            "conflict": False,
+                            "candidates": [candidate],
+                        }
+                elif name_candidates:
+                    resolutions[number] = {
+                        "player": name_candidates[0] if len(name_candidates) == 1 else None,
+                        "matched_by": None,
+                        "ambiguous": False,
+                        "conflict": True,
+                        "candidates": name_candidates,
+                    }
+                else:
+                    resolutions[number] = {
+                        "player": None,
+                        "matched_by": None,
+                        "ambiguous": False,
+                        "conflict": False,
+                        "candidates": [],
+                    }
+
+            # Jeden rekord w bazie nie może zostać przypisany do dwóch
+            # różnych numerów PZPN w ramach tego samego importu.
+            for number, resolution in resolutions.items():
+                player = resolution["player"]
+                if player and resolution["matched_by"] == "personal_data":
+                    player_number_claims.setdefault(player["id"], []).append(number)
+
+            for player_id, claimed_numbers in player_number_claims.items():
+                if len(claimed_numbers) > 1:
+                    for number in claimed_numbers:
+                        resolutions[number]["conflict"] = True
 
             seen_numbers = set()
             for row in parsed:
                 number = row["pzpn_number"]
+                resolution = resolutions[number]
                 repeated = number in seen_numbers
-                existing = number in existing_numbers
                 seen_numbers.add(number)
+
+                player = resolution["player"]
                 preview_rows.append({
                     **row,
-                    "existing": existing,
+                    "existing": player is not None and not resolution["conflict"]
+                                and not resolution["ambiguous"],
                     "repeated": repeated,
+                    "matched_by": resolution["matched_by"],
+                    "ambiguous": resolution["ambiguous"],
+                    "conflict": resolution["conflict"],
+                    "candidate_names": [
+                        f'{p["first_name"]} {p["last_name"]} (ID: {p["id"]})'
+                        for p in resolution["candidates"]
+                    ],
+                    "will_update_birth_date": bool(
+                        player
+                        and resolution["matched_by"] == "personal_data"
+                        and not (player["birth_date"] or "").strip()
+                    ),
                 })
 
             duplicate_count = sum(1 for row in preview_rows if row["repeated"])
 
-            if action == "import" and not errors:
+            blocking_import = any(
+                item["ambiguous"] or item["conflict"]
+                for item in resolutions.values()
+            )
+
+            for number, resolution in resolutions.items():
+                if resolution["ambiguous"]:
+                    names = ", ".join(
+                        f'{p["first_name"]} {p["last_name"]} (ID: {p["id"]})'
+                        for p in resolution["candidates"]
+                    )
+                    errors.append(
+                        f"Numer PZPN {number}: znaleziono kilka pasujących osób "
+                        f"({names}). Wymagana ręczna weryfikacja."
+                    )
+                elif resolution["conflict"]:
+                    candidates = resolution["candidates"]
+                    if len(candidates) > 1 and all(
+                        (p["pzpn_number"] or "").strip() == number
+                        for p in candidates
+                    ):
+                        names = ", ".join(
+                            f'{p["first_name"]} {p["last_name"]} (ID: {p["id"]})'
+                            for p in candidates
+                        )
+                        errors.append(
+                            f"Numer PZPN {number}: w bazie istnieje kilka "
+                            f"rekordów z tym numerem ({names}). Import zablokowany."
+                        )
+                        continue
+
+                    player = resolution["player"]
+                    if player and player["pzpn_number"]:
+                        errors.append(
+                            f"Numer PZPN {number}: zawodnik "
+                            f'{player["first_name"]} {player["last_name"]} '
+                            f'(ID: {player["id"]}) ma już przypisany inny numer '
+                            f'PZPN: {player["pzpn_number"]}. Import zablokowany.'
+                        )
+                    else:
+                        errors.append(
+                            f"Numer PZPN {number}: ten sam zawodnik został "
+                            "dopasowany do kilku numerów PZPN. Import zablokowany."
+                        )
+
+            if action == "import" and not errors and not blocking_import:
                 added_count = 0
                 assigned_existing_count = 0
                 imported_numbers = set()
                 now = datetime.now().isoformat(timespec="seconds")
+
                 with connect() as db:
                     for row in parsed:
                         number = row["pzpn_number"]
@@ -3415,29 +3584,62 @@ def player_import():
                             continue
                         imported_numbers.add(number)
 
-                        if number in existing_players:
-                            result = db.execute("""
-                                INSERT OR IGNORE INTO player_groups (player_id, group_name)
-                                VALUES (?, ?)
-                            """, (existing_players[number], selected_group))
+                        resolution = resolutions[number]
+                        player = resolution["player"]
+
+                        if player:
+                            player_id = player["id"]
+
+                            if resolution["matched_by"] == "personal_data":
+                                db.execute(
+                                    "UPDATE players SET "
+                                    "pzpn_number = ?, "
+                                    "pzpn_registration_date = CASE "
+                                    "WHEN pzpn_registration_date IS NULL "
+                                    "OR TRIM(pzpn_registration_date) = '' "
+                                    "THEN ? ELSE pzpn_registration_date END, "
+                                    "birth_date = CASE "
+                                    "WHEN birth_date IS NULL OR TRIM(birth_date) = '' "
+                                    "THEN ? ELSE birth_date END "
+                                    "WHERE id = ?",
+                                    (
+                                        number,
+                                        row["registration_date"],
+                                        row["birth_date"],
+                                        player_id,
+                                    )
+                                )
+
+                            result = db.execute(
+                                "INSERT OR IGNORE INTO player_groups "
+                                "(player_id, group_name) VALUES (?, ?)",
+                                (player_id, selected_group)
+                            )
                             if result.rowcount:
                                 assigned_existing_count += 1
                             continue
 
-                        cursor = db.execute("""
-                            INSERT INTO players
-                                (first_name, last_name, birth_date, pzpn_number,
-                                 pzpn_registration_date, group_name, monthly_fee,
-                                 fee_exempt, active, created_at)
-                            VALUES (?, ?, ?, ?, ?, ?, 8000, 0, 1, ?)
-                        """, (
-                            row["first_name"], row["last_name"], row["birth_date"],
-                            number, row["registration_date"], selected_group, now
-                        ))
-                        db.execute("""
-                            INSERT OR IGNORE INTO player_groups (player_id, group_name)
-                            VALUES (?, ?)
-                        """, (cursor.lastrowid, selected_group))
+                        cursor = db.execute(
+                            "INSERT INTO players "
+                            "(first_name, last_name, birth_date, pzpn_number, "
+                            "pzpn_registration_date, group_name, monthly_fee, "
+                            "fee_exempt, active, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, 8000, 0, 1, ?)",
+                            (
+                                row["first_name"],
+                                row["last_name"],
+                                row["birth_date"],
+                                number,
+                                row["registration_date"],
+                                selected_group,
+                                now,
+                            )
+                        )
+                        db.execute(
+                            "INSERT OR IGNORE INTO player_groups "
+                            "(player_id, group_name) VALUES (?, ?)",
+                            (cursor.lastrowid, selected_group)
+                        )
                         added_count += 1
 
     return render_template(
