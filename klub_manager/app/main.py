@@ -50,7 +50,7 @@ def connect():
 
 def normalize_import_name(value):
     value = value.strip()
-    value = value.replace("Ĺ\u0081", "Ł")
+    value = value.replace("Ĺ\u0081", "Ł").replace("Ĺ", "Ł")
 
     if any(marker in value for marker in ("Ĺ", "Ä", "Å", "Ã")):
         for encoding in ("cp1252", "cp1250", "latin1"):
