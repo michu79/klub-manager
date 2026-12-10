@@ -426,6 +426,7 @@ TRAINER_ENDPOINTS = {
     "trainer_dashboard",
     "trainer_schedule",
     "trainer_attendance",
+    "trainer_attendance_report",
     "logout",
 }
 
@@ -1004,6 +1005,282 @@ def trainer_dashboard():
     )
 
 
+
+@app.route("/trener/raport-frekwencji")
+def trainer_attendance_report():
+    coach_id = session.get("coach_id")
+    if not coach_id:
+        abort(403)
+
+    now = datetime.now(ZoneInfo("Europe/Warsaw"))
+    year_options = list(range(2025, max(2030, now.year + 3) + 1))
+    selected_year_raw = request.args.get("year", str(now.year)).strip()
+    selected_month_raw = request.args.get("month", str(now.month)).strip()
+
+    try:
+        selected_year = int(selected_year_raw)
+        selected_month_number = int(selected_month_raw)
+        if selected_year not in year_options or not 1 <= selected_month_number <= 12:
+            abort(400)
+        month_date = datetime(selected_year, selected_month_number, 1).date()
+    except ValueError:
+        abort(400)
+
+    selected_month = month_date.strftime("%Y-%m")
+    month_names = [
+        "Styczeń", "Luty", "Marzec", "Kwiecień",
+        "Maj", "Czerwiec", "Lipiec", "Sierpień",
+        "Wrzesień", "Październik", "Listopad", "Grudzień"
+    ]
+    selected_month_label = month_names[selected_month_number - 1]
+
+    view = request.args.get("view", "month").strip()
+    if view not in ("month", "year"):
+        abort(400)
+
+    month_start = month_date.replace(day=1)
+    if month_start.month == 12:
+        next_month = month_start.replace(
+            year=month_start.year + 1, month=1
+        )
+    else:
+        next_month = month_start.replace(month=month_start.month + 1)
+
+    start_date = month_start.isoformat()
+    end_date = next_month.isoformat()
+
+    with connect() as db:
+        coach = db.execute("""
+            SELECT id, first_name, last_name
+            FROM coaches
+            WHERE id=? AND active=1
+        """, (coach_id,)).fetchone()
+
+        if not coach:
+            abort(403)
+
+        groups = [
+            row["group_name"] for row in db.execute("""
+                SELECT group_name
+                FROM coach_groups
+                WHERE coach_id=?
+                ORDER BY group_name
+            """, (coach_id,)).fetchall()
+        ]
+
+        selected_group = request.args.get("group", "").strip()
+        if not selected_group and groups:
+            selected_group = groups[0]
+
+        if selected_group and selected_group not in groups:
+            abort(403)
+
+        players = []
+        session_count = 0
+        totals = {
+            "present": 0,
+            "absent": 0,
+            "excused": 0
+        }
+
+        if selected_group:
+            session_count = db.execute("""
+                SELECT COUNT(*)
+                FROM training_sessions
+                WHERE group_name=?
+                  AND status='scheduled'
+                  AND training_date>=?
+                  AND training_date<?
+            """, (selected_group, start_date, end_date)).fetchone()[0]
+
+            rows = db.execute("""
+                SELECT
+                    p.id,
+                    p.first_name,
+                    p.last_name,
+                    SUM(CASE
+                        WHEN ts.id IS NOT NULL AND ta.status='present'
+                        THEN 1 ELSE 0
+                    END) AS present,
+                    SUM(CASE
+                        WHEN ts.id IS NOT NULL AND ta.status='absent'
+                        THEN 1 ELSE 0
+                    END) AS absent,
+                    SUM(CASE
+                        WHEN ts.id IS NOT NULL AND ta.status='excused'
+                        THEN 1 ELSE 0
+                    END) AS excused
+                FROM players p
+                JOIN player_groups pg
+                    ON pg.player_id=p.id
+                LEFT JOIN training_attendance ta
+                    ON ta.player_id=p.id
+                   AND ta.is_guest=0
+                LEFT JOIN training_sessions ts
+                    ON ts.id=ta.session_id
+                   AND ts.group_name=pg.group_name
+                   AND ts.status='scheduled'
+                   AND ts.training_date>=?
+                   AND ts.training_date<?
+                WHERE pg.group_name=?
+                  AND p.active=1
+                GROUP BY p.id, p.first_name, p.last_name
+                ORDER BY p.last_name, p.first_name
+            """, (start_date, end_date, selected_group)).fetchall()
+
+            for row in rows:
+                player = dict(row)
+                for key in totals:
+                    player[key] = int(player[key] or 0)
+                    totals[key] += player[key]
+
+                denominator = player["present"] + player["absent"]
+                player["percentage"] = (
+                    round(player["present"] * 100 / denominator, 1)
+                    if denominator else None
+                )
+                players.append(player)
+
+        denominator = totals["present"] + totals["absent"]
+        group_percentage = (
+            round(totals["present"] * 100 / denominator, 1)
+            if denominator else None
+        )
+
+
+    with connect() as annual_db:
+        annual_players = []
+        annual_totals = {"present": 0, "absent": 0, "excused": 0}
+        annual_session_counts = [0] * 12
+        annual_session_count = 0
+        annual_group_percentage = None
+
+        if selected_group:
+            year_start = f"{selected_year}-01-01"
+            year_end = f"{selected_year + 1}-01-01"
+
+            session_rows = annual_db.execute("""
+                SELECT CAST(strftime('%m', training_date) AS INTEGER) AS month,
+                       COUNT(*) AS amount
+                FROM training_sessions
+                WHERE group_name=?
+                  AND status='scheduled'
+                  AND training_date>=?
+                  AND training_date<?
+                GROUP BY strftime('%m', training_date)
+            """, (selected_group, year_start, year_end)).fetchall()
+
+            for row in session_rows:
+                annual_session_counts[row["month"] - 1] = row["amount"]
+
+            annual_session_count = sum(annual_session_counts)
+
+            rows_year = annual_db.execute("""
+                SELECT
+                    p.id,
+                    p.first_name,
+                    p.last_name,
+                    strftime('%m', ts.training_date) AS month,
+                    SUM(CASE WHEN ts.id IS NOT NULL AND ta.status='present'
+                        THEN 1 ELSE 0 END) AS present,
+                    SUM(CASE WHEN ts.id IS NOT NULL AND ta.status='absent'
+                        THEN 1 ELSE 0 END) AS absent,
+                    SUM(CASE WHEN ts.id IS NOT NULL AND ta.status='excused'
+                        THEN 1 ELSE 0 END) AS excused
+                FROM players p
+                JOIN player_groups pg ON pg.player_id=p.id
+                LEFT JOIN training_attendance ta
+                    ON ta.player_id=p.id AND ta.is_guest=0
+                LEFT JOIN training_sessions ts
+                    ON ts.id=ta.session_id
+                   AND ts.group_name=pg.group_name
+                   AND ts.status='scheduled'
+                   AND ts.training_date>=?
+                   AND ts.training_date<?
+                WHERE pg.group_name=?
+                  AND p.active=1
+                GROUP BY p.id, p.first_name, p.last_name,
+                         strftime('%m', ts.training_date)
+                ORDER BY p.last_name, p.first_name
+            """, (year_start, year_end, selected_group)).fetchall()
+
+            by_player = {}
+
+            for row in rows_year:
+                pid = row["id"]
+                if pid not in by_player:
+                    by_player[pid] = {
+                        "id": pid,
+                        "first_name": row["first_name"],
+                        "last_name": row["last_name"],
+                        "months": [
+                            {"present": 0, "absent": 0, "excused": 0,
+                             "percentage": None}
+                            for _ in range(12)
+                        ],
+                        "present": 0,
+                        "absent": 0,
+                        "excused": 0,
+                        "percentage": None
+                    }
+
+                if row["month"] is None:
+                    continue
+
+                player = by_player[pid]
+                month = player["months"][int(row["month"]) - 1]
+
+                for key in ("present", "absent", "excused"):
+                    amount = int(row[key] or 0)
+                    month[key] += amount
+                    player[key] += amount
+                    annual_totals[key] += amount
+
+            for player in by_player.values():
+                for month in player["months"]:
+                    denominator = month["present"] + month["absent"]
+                    if denominator:
+                        month["percentage"] = round(
+                            month["present"] * 100 / denominator, 1
+                        )
+
+                denominator = player["present"] + player["absent"]
+                if denominator:
+                    player["percentage"] = round(
+                        player["present"] * 100 / denominator, 1
+                    )
+
+                annual_players.append(player)
+
+            denominator = annual_totals["present"] + annual_totals["absent"]
+            if denominator:
+                annual_group_percentage = round(
+                    annual_totals["present"] * 100 / denominator, 1
+                )
+
+    return render_template(
+        "trainer_attendance_report.html",
+        coach=coach,
+        groups=groups,
+        selected_group=selected_group,
+        selected_month=selected_month,
+        view=view,
+        annual_players=annual_players,
+        annual_totals=annual_totals,
+        annual_session_counts=annual_session_counts,
+        annual_session_count=annual_session_count,
+        annual_group_percentage=annual_group_percentage,
+        selected_year=selected_year,
+        selected_month_number=selected_month_number,
+        selected_month_label=selected_month_label,
+        year_options=year_options,
+        month_names=month_names,
+        session_count=session_count,
+        players=players,
+        totals=totals,
+        group_percentage=group_percentage
+    )
+
 def trainer_placeholder_page(page_title):
     coach_id = session.get("coach_id")
     if not coach_id:
@@ -1293,7 +1570,7 @@ def trainer_attendance():
                 except sqlite3.IntegrityError:
                     flash("Trening dla tego terminu i daty już istnieje.", "error")
 
-            elif action in ("save_attendance", "cancel_session", "add_guest"):
+            elif action in ("save_attendance", "cancel_session", "restore_session", "add_guest"):
                 try:
                     selected_session_id = int(
                         request.form.get("session_id", "")
@@ -1319,6 +1596,17 @@ def trainer_attendance():
                         WHERE id=?
                     """, (selected_session_id,))
                     flash("Trening został oznaczony jako odwołany.", "success")
+
+                elif action == "restore_session":
+                    if training["status"] != "cancelled":
+                        abort(400)
+
+                    db.execute("""
+                        UPDATE training_sessions
+                        SET status='scheduled', updated_at=CURRENT_TIMESTAMP
+                        WHERE id=? AND group_name=? AND training_date=?
+                    """, (selected_session_id, selected_group, selected_date))
+                    flash("Trening został przywrócony do harmonogramu.", "success")
 
                 elif action == "save_attendance":
                     if training["status"] == "cancelled":

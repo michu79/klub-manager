@@ -1,0 +1,238 @@
+{% extends "trainer_base.html" %}
+{% block content %}
+
+<h2>Raport frekwencji</h2>
+
+<div class="card">
+    <h3>Wybór raportu</h3>
+    {% if groups %}
+    <form method="get" action="{{ url_for('trainer_attendance_report') }}">
+        <label for="group">Grupa treningowa</label>
+        <select id="group" name="group" required>
+            {% for group in groups %}
+                <option value="{{ group }}" {% if group == selected_group %}selected{% endif %}>{{ group }}</option>
+            {% endfor %}
+        </select>
+
+        <label for="view">Widok raportu</label>
+        <select id="view" name="view">
+            <option value="month" {% if view == "month" %}selected{% endif %}>Miesięczny</option>
+            <option value="year" {% if view == "year" %}selected{% endif %}>Roczny</option>
+        </select>
+
+        <label for="year">Rok</label>
+        <select id="year" name="year" required>
+            {% for year in year_options %}
+                <option value="{{ year }}" {% if year == selected_year %}selected{% endif %}>{{ year }}</option>
+            {% endfor %}
+        </select>
+
+        {% if view == "month" %}
+        <label for="month">Miesiąc</label>
+        <select id="month" name="month" required>
+            {% for month in range(1, 13) %}
+                <option value="{{ month }}" {% if month == selected_month_number %}selected{% endif %}>{{ month_names[month - 1] }}</option>
+            {% endfor %}
+        </select>
+        {% endif %}
+
+        <button type="submit">Pokaż raport</button>
+    </form>
+    {% else %}
+        <p class="muted">Nie masz przypisanych grup treningowych.</p>
+    {% endif %}
+</div>
+
+{% if selected_group and view == 'month' %}
+<div class="card">
+    <h3>{{ selected_group }} — {{ selected_month_label }} {{ selected_year }}</h3>
+    <div class="grid">
+        <div class="card">
+            <div class="muted">Zaplanowane treningi</div>
+            <h2>{{ session_count }}</h2>
+        </div>
+        <div class="card">
+            <div class="muted">Obecności</div>
+            <h2>{{ totals.present }}</h2>
+        </div>
+        <div class="card">
+            <div class="muted">Nieobecności</div>
+            <h2>{{ totals.absent }}</h2>
+        </div>
+        <div class="card">
+            <div class="muted">Usprawiedliwione</div>
+            <h2>{{ totals.excused }}</h2>
+        </div>
+        <div class="card">
+            <div class="muted">Frekwencja grupy</div>
+            <h2>{% if group_percentage is not none %}{{ group_percentage }}%{% else %}—{% endif %}</h2>
+        </div>
+    </div>
+    <p class="muted">
+        Frekwencja liczona jest jako obecności / (obecności + nieobecności).
+        Usprawiedliwienia i odwołane treningi nie obniżają wyniku.
+    </p>
+</div>
+
+<div class="card">
+    <h3>Frekwencja zawodników</h3>
+    {% if players %}
+    <div style="overflow-x:auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Zawodnik</th>
+                    <th>Obecności</th>
+                    <th>Nieobecności</th>
+                    <th>Usprawiedliwione</th>
+                    <th>Frekwencja</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for player in players %}
+                <tr>
+                    <td>{{ player.last_name }} {{ player.first_name }}</td>
+                    <td>{{ player.present }}</td>
+                    <td>{{ player.absent }}</td>
+                    <td>{{ player.excused }}</td>
+                    <td>
+                        {% if player.percentage is not none %}
+                            <strong>{{ player.percentage }}%</strong>
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+            <tfoot>
+                <tr>
+                    <th>Razem</th>
+                    <th>{{ totals.present }}</th>
+                    <th>{{ totals.absent }}</th>
+                    <th>{{ totals.excused }}</th>
+                    <th>{% if group_percentage is not none %}{{ group_percentage }}%{% else %}—{% endif %}</th>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+    {% else %}
+        <p class="muted">Brak aktywnych zawodników w tej grupie.</p>
+    {% endif %}
+</div>
+{% endif %}
+
+
+{% if selected_group and view == 'year' %}
+<div class="card">
+    <h3>{{ selected_group }} — podsumowanie roku {{ selected_year }}</h3>
+    <div class="grid">
+        <div class="card">
+            <div class="muted">Zaplanowane treningi</div>
+            <h2>{{ annual_session_count }}</h2>
+        </div>
+        <div class="card">
+            <div class="muted">Obecności</div>
+            <h2>{{ annual_totals.present }}</h2>
+        </div>
+        <div class="card">
+            <div class="muted">Nieobecności</div>
+            <h2>{{ annual_totals.absent }}</h2>
+        </div>
+        <div class="card">
+            <div class="muted">Usprawiedliwione</div>
+            <h2>{{ annual_totals.excused }}</h2>
+        </div>
+        <div class="card">
+            <div class="muted">Frekwencja grupy</div>
+            <h2>{% if annual_group_percentage is not none %}{{ annual_group_percentage }}%{% else %}—{% endif %}</h2>
+        </div>
+    </div>
+    <p class="muted">
+        Frekwencja liczona jest jako obecności / (obecności + nieobecności).
+        Usprawiedliwienia i odwołane treningi nie obniżają wyniku.
+    </p>
+</div>
+
+<div class="card">
+    <h3>Roczna frekwencja zawodników</h3>
+    {% if annual_players %}
+    <div style="overflow-x:auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Zawodnik</th>
+                    {% for month_name in month_names %}
+                    <th>{{ month_name[:3] }}</th>
+                    {% endfor %}
+                    <th>Obecności</th>
+                    <th>Nieobecności</th>
+                    <th>Uspraw.</th>
+                    <th>Roczna frekwencja</th>
+                </tr>
+                <tr>
+                    <th>Treningi</th>
+                    {% for count in annual_session_counts %}
+                    <th>{{ count }}</th>
+                    {% endfor %}
+                    <th colspan="4"></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for player in annual_players %}
+                <tr>
+                    <td>{{ player.last_name }} {{ player.first_name }}</td>
+                    {% for month in player.months %}
+                    <td>
+                        {% if month.percentage is not none %}
+                            {{ month.percentage }}%
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
+                    {% endfor %}
+                    <td>{{ player.present }}</td>
+                    <td>{{ player.absent }}</td>
+                    <td>{{ player.excused }}</td>
+                    <td>
+                        {% if player.percentage is not none %}
+                            <strong>{{ player.percentage }}%</strong>
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+            <tfoot>
+                <tr>
+                    <th>Razem</th>
+                    {% for month_index in range(12) %}
+                    <th>
+                        {% set monthly = namespace(present=0, absent=0) %}
+                        {% for player in annual_players %}
+                            {% set monthly.present = monthly.present + player.months[month_index].present %}
+                            {% set monthly.absent = monthly.absent + player.months[month_index].absent %}
+                        {% endfor %}
+                        {% if monthly.present + monthly.absent > 0 %}
+                            {{ (monthly.present * 100 / (monthly.present + monthly.absent))|round(1) }}%
+                        {% else %}
+                            —
+                        {% endif %}
+                    </th>
+                    {% endfor %}
+                    <th>{{ annual_totals.present }}</th>
+                    <th>{{ annual_totals.absent }}</th>
+                    <th>{{ annual_totals.excused }}</th>
+                    <th>{% if annual_group_percentage is not none %}{{ annual_group_percentage }}%{% else %}—{% endif %}</th>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+    {% else %}
+        <p class="muted">Brak aktywnych zawodników w tej grupie.</p>
+    {% endif %}
+</div>
+{% endif %}
+
+{% endblock %}

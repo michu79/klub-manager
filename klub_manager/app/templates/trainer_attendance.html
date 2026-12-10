@@ -59,7 +59,7 @@
                     {% if ns.existing %}
                         {% if ns.existing.status == 'cancelled' %}
                             <div class="training-meta">
-                                <span class="training-status cancelled">Trening odwołany</span>
+                                <span class="training-status cancelled">ODWOŁANY</span>
                             </div>
                         {% else %}
                             <div class="training-meta">
@@ -103,7 +103,7 @@
                         {{ training.start_time }}–{{ training.end_time }}
                     </div>
                     {% if training.status == 'cancelled' %}
-                        <span class="training-status cancelled">Trening odwołany</span>
+                        <span class="training-status cancelled">ODWOŁANY</span>
                     {% else %}
                         <span class="training-status">Trening utworzony</span>
                     {% endif %}
@@ -129,7 +129,18 @@
     </p>
 
     {% if selected_session.status == 'cancelled' %}
+        <div class="training-meta">
+            <span class="training-status cancelled">ODWOŁANY</span>
+        </div>
         <p class="error">Ten trening został odwołany. Nie można zapisać frekwencji.</p>
+        <form method="post" onsubmit="return confirm('Czy przywrócić ten trening?');">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="restore_session">
+            <input type="hidden" name="group" value="{{ selected_group }}">
+            <input type="hidden" name="date" value="{{ selected_date }}">
+            <input type="hidden" name="session_id" value="{{ selected_session.id }}">
+            <button type="submit">Przywróć trening</button>
+        </form>
     {% else %}
         <form method="post">
             <input type="hidden" name="_csrf" value="{{ csrf_token }}">
