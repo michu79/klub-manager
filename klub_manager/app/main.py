@@ -2749,6 +2749,76 @@ def family_members_save(family_id):
     return redirect(url_for("families"))
 
 
+@app.route("/families/<int:family_id>/payments/<int:payment_id>/edit", methods=["GET"])
+def family_payment_edit(family_id, payment_id):
+    with connect() as db:
+        payment = db.execute("""
+            SELECT * FROM family_payments
+            WHERE id=? AND family_id=?
+        """, (payment_id, family_id)).fetchone()
+
+        family = db.execute("""
+            SELECT id, name FROM families WHERE id=?
+        """, (family_id,)).fetchone()
+
+    if payment is None or family is None:
+        abort(404)
+
+    return render_template(
+        "family_payment_edit.html",
+        payment=payment,
+        family=family,
+        today=datetime.now().date().isoformat()
+    )
+
+
+@app.route("/families/<int:family_id>/payments/<int:payment_id>/delete", methods=["POST"])
+def family_payment_delete(family_id, payment_id):
+    try:
+        with connect() as db:
+            payment = db.execute("""
+                SELECT id FROM family_payments
+                WHERE id=? AND family_id=?
+            """, (payment_id, family_id)).fetchone()
+
+            if payment is None:
+                abort(404)
+
+            child_payments = db.execute("""
+                SELECT payment_id FROM family_payment_parts
+                WHERE family_payment_id=?
+            """, (payment_id,)).fetchall()
+
+            for child_payment in child_payments:
+                db.execute("""
+                    DELETE FROM payment_allocations WHERE payment_id=?
+                """, (child_payment["payment_id"],))
+
+            db.execute("""
+                DELETE FROM family_payment_parts
+                WHERE family_payment_id=?
+            """, (payment_id,))
+
+            for child_payment in child_payments:
+                db.execute("""
+                    DELETE FROM payments WHERE id=?
+                """, (child_payment["payment_id"],))
+
+            db.execute("""
+                DELETE FROM family_payments WHERE id=?
+            """, (payment_id,))
+
+        flash("Wpłata rodzinna została usunięta. Składki ponownie są nierozliczone.", "success")
+
+    except Exception as e:
+        if getattr(e, "code", None) == 404:
+            raise
+        flash(f"Nie udało się usunąć wpłaty rodzinnej: {e}", "error")
+
+
+    return redirect(url_for("families"))
+
+
 @app.route("/families/<int:family_id>/payments/new", methods=["POST"])
 def family_payment_new(family_id):
     try:
@@ -2773,6 +2843,8 @@ def family_payment_new(family_id):
 
         payment_month = parsed_date.strftime("%Y-%m")
         description = request.form.get("description", "").strip()
+        edit_payment_id = request.form.get("edit_payment_id", "").strip()
+        edit_payment_id = int(edit_payment_id) if edit_payment_id else None
 
         def next_month(month):
             year, number = map(int, month.split("-"))
@@ -2787,6 +2859,41 @@ def family_payment_new(family_id):
             return f"{year:04d}-{number - 1:02d}"
 
         with connect() as db:
+            if edit_payment_id is not None:
+                old_payment = db.execute("""
+                    SELECT id FROM family_payments
+                    WHERE id=? AND family_id=?
+                """, (edit_payment_id, family_id)).fetchone()
+
+                if old_payment is None:
+                    raise ValueError("Nie znaleziono wpłaty rodzinnej.")
+
+                child_payment_ids = db.execute("""
+                    SELECT payment_id FROM family_payment_parts
+                    WHERE family_payment_id=?
+                """, (edit_payment_id,)).fetchall()
+
+                for child_payment in child_payment_ids:
+                    db.execute("""
+                        DELETE FROM payment_allocations WHERE payment_id=?
+                    """, (child_payment["payment_id"],))
+
+                db.execute("""
+                    DELETE FROM family_payment_parts
+                    WHERE family_payment_id=?
+                """, (edit_payment_id,))
+
+                # Usuwamy techniczne wpłaty dzieci po zapisanych wcześniej ID.
+                for child_payment in child_payment_ids:
+                    db.execute(
+                        "DELETE FROM payments WHERE id=?",
+                        (child_payment["payment_id"],)
+                    )
+
+                db.execute("""
+                    DELETE FROM family_payments WHERE id=?
+                """, (edit_payment_id,))
+
             family = db.execute("""
                 SELECT id, name, archived_at
                 FROM families
@@ -3019,10 +3126,16 @@ def family_payment_new(family_id):
             if saved_total != amount:
                 raise ValueError("Błąd kontroli sumy wpłaty rodzinnej.")
 
-        flash(
-            "Wpłata rodzinna została zapisana i rozdzielona na składki dzieci.",
-            "success"
-        )
+        if edit_payment_id is not None:
+            flash(
+                "Wpłata rodzinna została zaktualizowana i ponownie rozdzielona na składki dzieci.",
+                "success"
+            )
+        else:
+            flash(
+                "Wpłata rodzinna została zapisana i rozdzielona na składki dzieci.",
+                "success"
+            )
 
     except (ValueError, InvalidOperation) as e:
         flash(str(e), "error")
@@ -4143,6 +4256,40 @@ def payment_edit(player_id, payment_id):
         payment=payment,
         today=datetime.now().date().isoformat()
     )
+
+
+@app.route("/players/<int:player_id>/payments/<int:payment_id>/delete", methods=["POST"])
+def payment_delete(player_id, payment_id):
+    player = get_player(player_id)
+
+    with connect() as db:
+        payment = db.execute("""
+            SELECT id FROM payments
+            WHERE id=? AND player_id=?
+        """, (payment_id, player_id)).fetchone()
+
+        if payment is None:
+            abort(404)
+
+        family_part = db.execute("""
+            SELECT 1 FROM family_payment_parts
+            WHERE payment_id=?
+        """, (payment_id,)).fetchone()
+
+        if family_part:
+            flash("Wpłatę rodzinną można usunąć wyłącznie w zakładce Rodziny.", "error")
+            return redirect(url_for("player_detail", player_id=player_id))
+
+        db.execute("""
+            DELETE FROM payment_allocations WHERE payment_id=?
+        """, (payment_id,))
+
+        db.execute("""
+            DELETE FROM payments WHERE id=? AND player_id=?
+        """, (payment_id, player_id))
+
+    flash("Wpłata została usunięta. Składka ponownie jest nierozliczona.", "success")
+    return redirect(url_for("player_detail", player_id=player_id))
 
 
 @app.route("/players/<int:player_id>/edit", methods=["GET", "POST"])

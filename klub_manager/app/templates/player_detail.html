@@ -210,6 +210,11 @@ Usprawiedliwiony
 <span class="muted">Wpłata rodzinna – zarządzana w zakładce Rodziny</span>
 {% else %}
 <a class="btn secondary" href="{{ url_for('payment_edit', player_id=player.id, payment_id=p.id) }}">Edytuj</a>
+<form method="post" action="{{ url_for('payment_delete', player_id=player.id, payment_id=p.id) }}"
+      style="display:inline" onsubmit="return confirm('Czy na pewno usunąć tę wpłatę?');">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<button type="submit" class="btn secondary">Usuń</button>
+</form>
 {% endif %}
 </td>
 {% endif %}

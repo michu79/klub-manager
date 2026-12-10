@@ -187,6 +187,19 @@
                             {% if payment.distribution %}
                                 <p class="muted">Podział: {{ payment.distribution }}</p>
                             {% endif %}
+                            {% if is_admin %}
+                                <div class="actions">
+                                    <a class="btn secondary"
+                                       href="{{ url_for('family_payment_edit', family_id=family.id, payment_id=payment.id) }}">Edytuj</a>
+                                    <form method="post"
+                                          action="{{ url_for('family_payment_delete', family_id=family.id, payment_id=payment.id) }}"
+                                          style="display:inline"
+                                          onsubmit="return confirm('Czy na pewno usunąć tę wpłatę rodzinną?');">
+                                        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                                        <button type="submit" class="btn secondary">Usuń</button>
+                                    </form>
+                                </div>
+                            {% endif %}
                         </div>
                     {% endif %}
                 {% endfor %}
