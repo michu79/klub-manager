@@ -237,6 +237,14 @@ def init_db():
         )
         """)
 
+        coach_columns = {
+            r["name"] for r in db.execute("PRAGMA table_info(coaches)")
+        }
+        if "last_attendance_group" not in coach_columns:
+            db.execute(
+                "ALTER TABLE coaches ADD COLUMN last_attendance_group TEXT"
+            )
+
         # Powiązanie trenerów z istniejącymi grupami zawodników.
         db.execute("""
         CREATE TABLE IF NOT EXISTS coach_groups (
@@ -1515,7 +1523,8 @@ def trainer_attendance():
 
     with connect() as db:
         coach = db.execute("""
-            SELECT id FROM coaches WHERE id=? AND active=1
+            SELECT id, last_attendance_group
+            FROM coaches WHERE id=? AND active=1
         """, (coach_id,)).fetchone()
 
         if not coach:
@@ -1528,8 +1537,22 @@ def trainer_attendance():
             """, (coach_id,)).fetchall()
         ]
 
+        if not selected_group:
+            saved_group = coach["last_attendance_group"]
+            if saved_group in groups:
+                selected_group = saved_group
+            elif groups:
+                selected_group = groups[0]
+
         if selected_group and selected_group not in groups:
             abort(403)
+
+        if selected_group and selected_group != coach["last_attendance_group"]:
+            db.execute("""
+                UPDATE coaches
+                SET last_attendance_group=?
+                WHERE id=?
+            """, (selected_group, coach_id))
 
         if request.method == "POST":
             action = request.form.get("action", "")
