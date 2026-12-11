@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Powiększono pola wyboru statusu na liście obecności.
+
 - Zwężono i uporządkowano listę obecności w panelu trenera.
 
 - Dodano filtrowanie zawodników według grupy przy dodawaniu gości na trening.
