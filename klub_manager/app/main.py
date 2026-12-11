@@ -1791,10 +1791,9 @@ def trainer_attendance():
                             f"status_{player_id}", ""
                         ).strip()
 
+                        # Puste pola pomijamy — wcześniejsze wpisy pozostają bez zmian.
                         if not status:
-                            abort(400, description=(
-                                "Zaznacz status obecności każdego zawodnika."
-                            ))
+                            continue
 
                         if status not in allowed_statuses:
                             abort(400)

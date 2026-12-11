@@ -1,5 +1,5 @@
 name: Klub Manager
-version: "1.3.9"
+version: "1.3.10"
 slug: klub_manager
 description: System zarządzania klubem sportowym, zawodnikami i składkami
 startup: application
