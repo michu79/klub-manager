@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Zwężono i uporządkowano listę obecności w panelu trenera.
+
 - Dodano filtrowanie zawodników według grupy przy dodawaniu gości na trening.
 
 - Umożliwiono częściowy zapis frekwencji bez utraty wcześniej zapisanych statusów.
