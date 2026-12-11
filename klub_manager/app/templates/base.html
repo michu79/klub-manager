@@ -57,6 +57,13 @@ th,td{padding:8px;font-size:13px}
 .card{padding:15px}
 h2{font-size:23px}
 }
+
+.app-version {
+    text-align: center;
+    color: #718096;
+    font-size: 12px;
+    padding: 8px 12px 16px;
+}
 </style>
 </head>
 <body>
@@ -99,5 +106,6 @@ h2{font-size:23px}
 {% endwith %}
 {% block content %}{% endblock %}
 </main>
+<footer class="app-version">Klub Manager v{{ app_version }}</footer>
 </body>
 </html>

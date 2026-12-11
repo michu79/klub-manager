@@ -1,5 +1,10 @@
 # Changelog
 
+## Wersja 1.3.16 - 2026-12-11
+
+- Dodano wyświetlanie numeru wersji Klub Managera w stopce wszystkich stron aplikacji.
+
+
 ## Wersja 1.3.15 - 2026-12-11
 
 - Dodano konfigurowalne roczniki grup piłkarskich z możliwością zmiany sezonu.

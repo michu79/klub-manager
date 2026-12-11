@@ -16,6 +16,13 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
+APP_VERSION = "1.3.16"
+
+@app.context_processor
+def inject_app_version():
+    return {"app_version": APP_VERSION}
+
+
 POLISH_MONTHS = [
     "styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec",
     "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"
