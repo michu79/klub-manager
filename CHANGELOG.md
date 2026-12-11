@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## Wersja 1.3.14 - 2026-12-11
+
+- Wprowadzono zasadę jednej grupy treningowej na zawodnika. Zmiana grupy przenosi zawodnika, a migracja porządkuje istniejące przypisania.
+
 
 - Powiększono pola wyboru statusu na liście obecności.
 

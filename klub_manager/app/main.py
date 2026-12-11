@@ -427,7 +427,7 @@ def init_db():
             db.execute("DROP TABLE users")
             db.execute("ALTER TABLE users_new RENAME TO users")
 
-        # Wielokrotne przypisania zawodników do grup.
+        # Jedno przypisanie grupy na zawodnika.
         db.execute("""
             CREATE TABLE IF NOT EXISTS player_groups (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -438,16 +438,74 @@ def init_db():
                 UNIQUE(player_id, group_name)
             )
         """)
+
         db.execute("""
             CREATE INDEX IF NOT EXISTS idx_player_groups_group
             ON player_groups(group_name)
         """)
-        db.execute("""
-            INSERT OR IGNORE INTO player_groups (player_id, group_name)
-            SELECT id, TRIM(group_name)
-            FROM players
-            WHERE group_name IS NOT NULL AND TRIM(group_name) != ''
-        """)
+
+        single_group_index = db.execute("""
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'index'
+            AND name = 'idx_player_groups_one_group_per_player'
+        """).fetchone()
+
+        if not single_group_index:
+            ambiguous = db.execute("""
+                SELECT p.id, p.first_name, p.last_name,
+                       COUNT(pg.id) AS group_count
+                FROM players p
+                JOIN player_groups pg ON pg.player_id = p.id
+                WHERE p.group_name IS NULL OR TRIM(p.group_name) = ''
+                GROUP BY p.id
+                HAVING COUNT(pg.id) > 1
+            """).fetchall()
+
+            if ambiguous:
+                raise RuntimeError(
+                    "Migracja grup przerwana: zawodnicy bez grupy "
+                    "w players.group_name mają wiele przypisań w player_groups."
+                )
+
+            # Jeśli stare pole jest puste, zachowaj istniejące przypisanie.
+            db.execute("""
+                UPDATE players
+                SET group_name = (
+                    SELECT pg.group_name
+                    FROM player_groups pg
+                    WHERE pg.player_id = players.id
+                    ORDER BY pg.id
+                    LIMIT 1
+                )
+                WHERE (group_name IS NULL OR TRIM(group_name) = '')
+                AND EXISTS (
+                    SELECT 1 FROM player_groups pg
+                    WHERE pg.player_id = players.id
+                )
+            """)
+
+            # Pole players.group_name rozstrzyga, którą grupę zachować.
+            db.execute("""
+                DELETE FROM player_groups
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM players p
+                    WHERE p.id = player_groups.player_id
+                    AND TRIM(p.group_name) = TRIM(player_groups.group_name)
+                )
+            """)
+
+            # Uzupełnij brakujące pojedyncze przypisania.
+            db.execute("""
+                INSERT OR IGNORE INTO player_groups (player_id, group_name)
+                SELECT id, TRIM(group_name)
+                FROM players
+                WHERE group_name IS NOT NULL AND TRIM(group_name) != ''
+            """)
+
+            db.execute("""
+                CREATE UNIQUE INDEX idx_player_groups_one_group_per_player
+                ON player_groups(player_id)
+            """)
 
         # Harmonogram stałych terminów treningowych grup.
         db.execute("""
@@ -3811,13 +3869,20 @@ def player_import():
                                     )
                                 )
 
-                            result = db.execute(
-                                "INSERT OR IGNORE INTO player_groups "
-                                "(player_id, group_name) VALUES (?, ?)",
+                            db.execute(
+                                "UPDATE players SET group_name = ? WHERE id = ?",
+                                (selected_group, player_id)
+                            )
+                            db.execute(
+                                "DELETE FROM player_groups WHERE player_id = ?",
+                                (player_id,)
+                            )
+                            db.execute(
+                                "INSERT INTO player_groups (player_id, group_name) "
+                                "VALUES (?, ?)",
                                 (player_id, selected_group)
                             )
-                            if result.rowcount:
-                                assigned_existing_count += 1
+                            assigned_existing_count += 1
                             continue
 
                         cursor = db.execute(
@@ -3837,7 +3902,7 @@ def player_import():
                             )
                         )
                         db.execute(
-                            "INSERT OR IGNORE INTO player_groups "
+                            "INSERT INTO player_groups "
                             "(player_id, group_name) VALUES (?, ?)",
                             (cursor.lastrowid, selected_group)
                         )
@@ -3883,7 +3948,7 @@ def player_new():
             fee_exempt_reason = request.form.get("fee_exempt_reason", "").strip()
 
             with connect() as db:
-                db.execute("""
+                cursor = db.execute("""
                     INSERT INTO players
                     (first_name,last_name,birth_date,pzpn_number,pzpn_registration_date,
                      group_name,parent_name,phone,email,monthly_fee,fee_exempt,
@@ -3903,6 +3968,13 @@ def player_new():
                     fee_exempt_reason, photo,
                     datetime.now().isoformat(timespec="seconds")
                 ))
+
+                group_name = request.form.get("group_name", "").strip()
+                if group_name:
+                    db.execute(
+                        "INSERT INTO player_groups (player_id, group_name) VALUES (?, ?)",
+                        (cursor.lastrowid, group_name)
+                    )
 
             flash("Zawodnik został dodany.", "success")
             return redirect(url_for("players"))
@@ -4426,6 +4498,8 @@ def player_edit(player_id):
                 photo = new_photo
 
             with connect() as db:
+                group_name = request.form.get("group_name", "").strip()
+
                 db.execute("""
                     UPDATE players SET
                     first_name=?,last_name=?,birth_date=?,pzpn_number=?,
@@ -4438,13 +4512,23 @@ def player_edit(player_id):
                     request.form.get("birth_date", ""),
                     request.form.get("pzpn_number", "").strip(),
                     request.form.get("pzpn_registration_date", ""),
-                    request.form.get("group_name", "").strip(),
+                    group_name,
                     request.form.get("parent_name", "").strip(),
                     request.form.get("phone", "").strip(),
                     request.form.get("email", "").strip(),
                     fee, fee_exempt, fee_exempt_type, fee_exempt_until,
                     fee_exempt_reason, photo, player_id
                 ))
+
+                db.execute(
+                    "DELETE FROM player_groups WHERE player_id = ?",
+                    (player_id,)
+                )
+                if group_name:
+                    db.execute(
+                        "INSERT INTO player_groups (player_id, group_name) VALUES (?, ?)",
+                        (player_id, group_name)
+                    )
 
             flash("Dane zawodnika zostały zapisane.", "success")
             return redirect(url_for("player_detail", player_id=player_id))
