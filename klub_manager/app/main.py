@@ -577,6 +577,54 @@ def init_db():
             ON training_attendance(player_id, session_id)
         """)
 
+        # Konfiguracja sezonu i roczników grup treningowych.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS age_group_season (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                season_start_year INTEGER NOT NULL,
+                season_end_year INTEGER NOT NULL
+            )
+        """)
+        db.execute("""
+            INSERT OR IGNORE INTO age_group_season
+                (id, season_start_year, season_end_year)
+            VALUES (1, 2026, 2027)
+        """)
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS age_group_ranges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_name TEXT NOT NULL UNIQUE,
+                sport TEXT NOT NULL,
+                year_from INTEGER,
+                year_to INTEGER,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                CHECK (
+                    (sport = 'football' AND year_from IS NOT NULL)
+                    OR
+                    (sport = 'volleyball' AND year_from IS NULL AND year_to IS NULL)
+                ),
+                CHECK (year_to IS NULL OR year_from <= year_to)
+            )
+        """)
+
+        if not db.execute(
+            "SELECT 1 FROM age_group_ranges LIMIT 1"
+        ).fetchone():
+            db.executemany("""
+                INSERT INTO age_group_ranges
+                    (group_name, sport, year_from, year_to, sort_order)
+                VALUES (?, ?, ?, ?, ?)
+            """, [
+                ("Trampkarz", "football", 2012, 2013, 1),
+                ("Młodzik", "football", 2014, 2015, 2),
+                ("Orlik E1", "football", 2016, 2016, 3),
+                ("Orlik E2", "football", 2017, 2017, 4),
+                ("Żak", "football", 2018, 2019, 5),
+                ("Skrzat", "football", 2020, None, 6),
+                ("Siatkówka", "volleyball", None, None, 7),
+            ])
+
         # Jednorazowe przeniesienie obecnego hasła do konta admin.
         if not db.execute(
             "SELECT id FROM users WHERE username='admin'"
@@ -1685,6 +1733,110 @@ def schedule_page(is_trainer=False):
         selected_group=selected_group,
         schedules=schedules,
         weekdays=WEEKDAYS
+    )
+
+
+@app.route("/admin/age-groups", methods=["GET", "POST"])
+def admin_age_groups():
+    with connect() as db:
+        if request.method == "POST":
+            try:
+                season_start = int(request.form.get("season_start_year", ""))
+                season_end = int(request.form.get("season_end_year", ""))
+
+                if season_start < 2000 or season_start > 2100:
+                    raise ValueError("Nieprawidłowy rok rozpoczęcia sezonu.")
+                if season_end != season_start + 1:
+                    raise ValueError("Sezon musi obejmować dwa kolejne lata.")
+
+                rows = db.execute("""
+                    SELECT id, sport FROM age_group_ranges ORDER BY sort_order, id
+                """).fetchall()
+
+                updates = []
+                names = set()
+
+                for row in rows:
+                    group_id = row["id"]
+                    name = request.form.get(
+                        f"group_name_{group_id}", ""
+                    ).strip()
+
+                    if not name:
+                        raise ValueError("Nazwa grupy nie może być pusta.")
+                    if name.casefold() in names:
+                        raise ValueError("Nazwy grup muszą być unikalne.")
+                    names.add(name.casefold())
+
+                    if row["sport"] == "football":
+                        year_from = int(request.form.get(
+                            f"year_from_{group_id}", ""
+                        ))
+                        year_to_raw = request.form.get(
+                            f"year_to_{group_id}", ""
+                        ).strip()
+                        year_to = int(year_to_raw) if year_to_raw else None
+
+                        if year_from < 2000 or year_from > 2100:
+                            raise ValueError(f"Nieprawidłowy rocznik grupy {name}.")
+                        if year_to is not None and (
+                            year_to < year_from or year_to > 2100
+                        ):
+                            raise ValueError(f"Nieprawidłowy zakres roczników grupy {name}.")
+                    else:
+                        year_from = None
+                        year_to = None
+
+                    updates.append((name, year_from, year_to, group_id))
+
+                db.execute("SAVEPOINT age_group_config")
+
+                db.execute("""
+                    UPDATE age_group_season
+                    SET season_start_year=?, season_end_year=?
+                    WHERE id=1
+                """, (season_start, season_end))
+
+                # Tymczasowe nazwy pozwalają bezpiecznie zamieniać nazwy grup miejscami.
+                for name, year_from, year_to, group_id in updates:
+                    db.execute(
+                        "UPDATE age_group_ranges SET group_name=? WHERE id=?",
+                        (f"__temp_age_group_{group_id}__", group_id)
+                    )
+
+                db.executemany("""
+                    UPDATE age_group_ranges
+                    SET group_name=?, year_from=?, year_to=?
+                    WHERE id=?
+                """, updates)
+
+                db.execute("RELEASE SAVEPOINT age_group_config")
+                flash("Konfiguracja sezonu i roczników została zapisana.", "success")
+
+            except (ValueError, TypeError) as error:
+                flash(str(error), "error")
+
+            except sqlite3.IntegrityError:
+                db.execute("ROLLBACK TO SAVEPOINT age_group_config")
+                db.execute("RELEASE SAVEPOINT age_group_config")
+                flash("Nie można zapisać konfiguracji — sprawdź unikalność nazw.", "error")
+
+            return redirect(url_for("admin_age_groups"))
+
+        season = db.execute("""
+            SELECT season_start_year, season_end_year
+            FROM age_group_season WHERE id=1
+        """).fetchone()
+
+        groups = db.execute("""
+            SELECT * FROM age_group_ranges
+            ORDER BY sort_order, id
+        """).fetchall()
+
+    return render_template(
+        "age_groups.html",
+        season=season,
+        groups=groups
     )
 
 
@@ -3921,6 +4073,17 @@ def player_import():
     )
 
 
+def get_age_group_ranges():
+    with connect() as db:
+        rows = db.execute("""
+            SELECT group_name, year_from, year_to
+            FROM age_group_ranges
+            WHERE sport = 'football'
+            ORDER BY sort_order, id
+        """).fetchall()
+        return [dict(row) for row in rows]
+
+
 @app.route("/players/new", methods=["GET", "POST"])
 def player_new():
     if request.method == "POST":
@@ -3982,7 +4145,11 @@ def player_new():
         except (ValueError, InvalidOperation) as e:
             flash(str(e), "error")
 
-    return render_template("player_form.html", player=None)
+    return render_template(
+        "player_form.html",
+        player=None,
+        age_group_ranges=get_age_group_ranges()
+    )
 
 @app.route("/players/<int:player_id>")
 def player_detail(player_id):
@@ -4536,7 +4703,11 @@ def player_edit(player_id):
         except (ValueError, InvalidOperation) as e:
             flash(str(e), "error")
 
-    return render_template("player_form.html", player=player)
+    return render_template(
+        "player_form.html",
+        player=player,
+        age_group_ranges=get_age_group_ranges()
+    )
 
 @app.route("/players/<int:player_id>/contract", methods=["POST"])
 def contract_upload(player_id):

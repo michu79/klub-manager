@@ -1,5 +1,13 @@
 # Changelog
 
+## Wersja 1.3.15 - 2026-12-11
+
+- Dodano konfigurowalne roczniki grup piłkarskich z możliwością zmiany sezonu.
+- Dodano osobną grupę Siatkówka bez ograniczeń rocznikowych.
+- Dodano administratorowi ekran „Roczniki grup”.
+- Dodano podpowiedź sugerowanej grupy na podstawie daty urodzenia zawodnika. Zmiana daty nie przenosi automatycznie zawodnika.
+
+
 ## Wersja 1.3.14 - 2026-12-11
 
 - Wprowadzono zasadę jednej grupy treningowej na zawodnika. Zmiana grupy przenosi zawodnika, a migracja porządkuje istniejące przypisania.

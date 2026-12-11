@@ -28,6 +28,7 @@
 <div>
 <label>Grupa treningowa</label>
 <input name="group_name" placeholder="Np. U10" value="{{ player.group_name if player else '' }}">
+<p id="age-group-suggestion" class="muted" aria-live="polite"></p>
 </div>
 <div>
 <label>Imię i nazwisko rodzica</label>
@@ -80,4 +81,38 @@ Zwolniony z opłaty miesięcznej
 </div>
 </form>
 </div>
+
+<script>
+(() => {
+    const birthDate = document.querySelector('[name="birth_date"]');
+    const groupInput = document.querySelector('[name="group_name"]');
+    const suggestion = document.getElementById('age-group-suggestion');
+    const ranges = {{ age_group_ranges|default([])|tojson }};
+
+    function updateSuggestion() {
+        const date = birthDate.value;
+        const group = groupInput.value.trim().toLowerCase();
+
+        if (!date || group.includes('siatkow')) {
+            suggestion.textContent = '';
+            return;
+        }
+
+        const year = Number(date.slice(0, 4));
+        const match = ranges.find(item =>
+            year >= item.year_from &&
+            (item.year_to === null || year <= item.year_to)
+        );
+
+        suggestion.textContent = match
+            ? `Sugerowana grupa: ${match.group_name} (rocznik ${year}).`
+            : `Brak skonfigurowanej grupy piłkarskiej dla rocznika ${year}.`;
+    }
+
+    birthDate.addEventListener('input', updateSuggestion);
+    groupInput.addEventListener('input', updateSuggestion);
+    updateSuggestion();
+})();
+</script>
+
 {% endblock %}

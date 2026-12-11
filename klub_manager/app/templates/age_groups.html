@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>📅 Roczniki grup</h2>
+
+<div class="card">
+<h3>Sezon piłkarski</h3>
+<form method="post">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+<div class="grid">
+<div>
+<label>Rok rozpoczęcia sezonu</label>
+<input type="number" name="season_start_year" min="2000" max="2100"
+       value="{{ season.season_start_year }}" required>
+</div>
+<div>
+<label>Rok zakończenia sezonu</label>
+<input type="number" name="season_end_year" min="2001" max="2101"
+       value="{{ season.season_end_year }}" required>
+</div>
+</div>
+
+<h3>Grupy piłkarskie</h3>
+<p class="muted">Podaj roczniki urodzenia zawodników przypisane do każdej grupy. Puste pole „Rocznik do” oznacza brak górnej granicy.</p>
+
+{% for group in groups %}
+{% if group.sport == 'football' %}
+<div class="card">
+<h4>{{ group.group_name }}</h4>
+<div class="grid">
+<div>
+<label>Nazwa grupy</label>
+<input name="group_name_{{ group.id }}" value="{{ group.group_name }}" required>
+</div>
+<div>
+<label>Rocznik od</label>
+<input type="number" name="year_from_{{ group.id }}"
+       value="{{ group.year_from }}" min="2000" max="2100" required>
+</div>
+<div>
+<label>Rocznik do</label>
+<input type="number" name="year_to_{{ group.id }}"
+       value="{{ group.year_to if group.year_to is not none else '' }}"
+       min="2000" max="2100">
+</div>
+</div>
+</div>
+{% endif %}
+{% endfor %}
+
+<h3>Siatkówka</h3>
+{% for group in groups %}
+{% if group.sport == 'volleyball' %}
+<div class="card">
+<label>Nazwa grupy</label>
+<input name="group_name_{{ group.id }}" value="{{ group.group_name }}" required>
+<p class="muted">Grupa bez ograniczeń rocznikowych.</p>
+</div>
+{% endif %}
+{% endfor %}
+
+<div class="actions">
+<button type="submit">Zapisz konfigurację</button>
+<a class="btn secondary" href="{{ url_for('dashboard') }}">Anuluj</a>
+</div>
+</form>
+</div>
+{% endblock %}
