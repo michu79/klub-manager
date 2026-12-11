@@ -50,6 +50,24 @@
 <input type="checkbox" name="fee_exempt" value="1" style="width:auto" {% if player and player.fee_exempt %}checked{% endif %}>
 Zwolniony z opłaty miesięcznej
 </label>
+<div class="grid">
+<div>
+<label>Rodzaj zwolnienia</label>
+<select name="fee_exempt_type">
+<option value="permanent" {% if not player or player.fee_exempt_type == 'permanent' %}selected{% endif %}>Zwolnienie stałe</option>
+<option value="funding" {% if player and player.fee_exempt_type == 'funding' %}selected{% endif %}>Program dofinansowania</option>
+<option value="other" {% if player and player.fee_exempt_type == 'other' %}selected{% endif %}>Inne</option>
+</select>
+</div>
+<div>
+<label>Zwolnienie do miesiąca (włącznie)</label>
+<input type="month" name="fee_exempt_until" value="{{ player.fee_exempt_until if player and player.fee_exempt_until else '' }}">
+</div>
+<div>
+<label>Powód / opis zwolnienia</label>
+<input name="fee_exempt_reason" value="{{ player.fee_exempt_reason if player and player.fee_exempt_reason else '' }}" placeholder="Np. dofinansowanie programu">
+</div>
+</div>
 <label>Zdjęcie zawodnika (JPG, PNG lub WEBP, maks. 5 MB)</label>
 <input type="file" name="photo" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
 {% if player and player.photo %}

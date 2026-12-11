@@ -170,6 +170,9 @@ def init_db():
             "photo": "TEXT",
             "active": "INTEGER DEFAULT 1",
             "fee_exempt": "INTEGER DEFAULT 0",
+            "fee_exempt_type": "TEXT DEFAULT 'permanent'",
+            "fee_exempt_until": "TEXT",
+            "fee_exempt_reason": "TEXT",
             "contract_signed": "INTEGER DEFAULT 0",
             "contract_file": "TEXT",
             "contract_filename": "TEXT",
@@ -1018,12 +1021,19 @@ def ensure_monthly_charge(db, player_id, month):
 def monthly_fee_for(db, player_id, month):
     """Zwraca miesięczną składkę w groszach z uwzględnieniem promocji rodzinnej."""
     player = db.execute("""
-        SELECT id, monthly_fee, active, fee_exempt, contract_signed
+        SELECT id, monthly_fee, active, fee_exempt, fee_exempt_type,
+               fee_exempt_until, contract_signed
         FROM players WHERE id=?
     """, (player_id,)).fetchone()
 
-    if not player or not player["active"] or player["fee_exempt"]:
+    if not player or not player["active"] or month < "2027-01":
         return 0
+
+    if player["fee_exempt"]:
+        exempt_type = player["fee_exempt_type"] or "permanent"
+        exempt_until = player["fee_exempt_until"]
+        if exempt_type == "permanent" or not exempt_until or month <= exempt_until:
+            return 0
 
     individual_fee = int(player["monthly_fee"] or 0)
 
@@ -1056,10 +1066,17 @@ def monthly_fee_for(db, player_id, month):
           AND (fm.valid_to IS NULL OR fm.valid_to >= ?)
           AND p.active=1
           AND p.contract_signed=1
-          AND p.fee_exempt=0
+          AND (
+              p.fee_exempt=0
+              OR (
+                  COALESCE(p.fee_exempt_type, 'permanent')<>'permanent'
+                  AND p.fee_exempt_until IS NOT NULL
+                  AND ? > p.fee_exempt_until
+              )
+          )
         ORDER BY fm.position, fm.player_id
     """, (
-        membership["family_id"], month_start, month_start
+        membership["family_id"], month_start, month_start, month
     )).fetchall()
 
     eligible_ids = [row["player_id"] for row in eligible]
@@ -1970,7 +1987,7 @@ def dashboard():
         eligible = db.execute("""
             SELECT id, created_at, monthly_fee
             FROM players
-            WHERE active=1 AND fee_exempt=0
+            WHERE active=1
         """).fetchall()
 
         for player in eligible:
@@ -1989,6 +2006,14 @@ def dashboard():
         count = db.execute("""
             SELECT COUNT(*) FROM players WHERE active=1
         """).fetchone()[0]
+
+        fee_check_month = max(current_month, "2027-01")
+        paying_players = sum(
+            1 for row in db.execute(
+                "SELECT id FROM players WHERE active=1"
+            ).fetchall()
+            if monthly_fee_for(db, row["id"], fee_check_month) > 0
+        )
 
         groups = db.execute("""
             SELECT COUNT(DISTINCT group_name) FROM players
@@ -2054,8 +2079,18 @@ def dashboard():
             FROM monthly_charges mc
             JOIN players p ON p.id=mc.player_id
             LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
-            WHERE mc.month=? AND p.active=1
-              AND p.fee_exempt=0 AND p.monthly_fee>0
+            WHERE mc.month=?
+              AND mc.month>='2027-01'
+              AND p.active=1
+              AND p.monthly_fee>0
+              AND (
+                  p.fee_exempt=0
+                  OR (
+                      COALESCE(p.fee_exempt_type, 'permanent')<>'permanent'
+                      AND p.fee_exempt_until IS NOT NULL
+                      AND mc.month > p.fee_exempt_until
+                  )
+              )
             GROUP BY mc.id
         """, (current_month,)).fetchall()
 
@@ -2074,8 +2109,18 @@ def dashboard():
                    ), 0) AS paid
             FROM players p
             JOIN monthly_charges mc ON mc.player_id=p.id
-            WHERE p.active=1 AND p.fee_exempt=0
-              AND p.monthly_fee>0 AND mc.month<=?
+            WHERE p.active=1
+              AND p.monthly_fee>0
+              AND mc.month>='2027-01'
+              AND mc.month<=?
+              AND (
+                  p.fee_exempt=0
+                  OR (
+                      COALESCE(p.fee_exempt_type, 'permanent')<>'permanent'
+                      AND p.fee_exempt_until IS NOT NULL
+                      AND mc.month > p.fee_exempt_until
+                  )
+              )
             ORDER BY p.last_name, p.first_name, mc.month
         """, (current_month,)).fetchall()
 
@@ -2112,6 +2157,7 @@ def dashboard():
     return render_template(
         "dashboard.html",
         players=count,
+        paying_players=paying_players,
         groups=groups,
         recent=recent,
         payments_month=payments_month,
@@ -2153,12 +2199,14 @@ def monthly_report():
         eligible = db.execute("""
             SELECT id, created_at, monthly_fee
             FROM players
-            WHERE active=1 AND fee_exempt=0
+            WHERE active=1
         """).fetchall()
 
         for player in eligible:
-            month = (player["created_at"] or
-                     datetime.now().isoformat())[:7]
+            month = max(
+                "2027-01",
+                (player["created_at"] or datetime.now().isoformat())[:7]
+            )
 
             while month <= selected_month:
                 ensure_monthly_charge(db, player["id"], month)
@@ -2178,9 +2226,17 @@ def monthly_report():
             JOIN players p ON p.id=mc.player_id
             LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
             WHERE mc.month=?
+              AND mc.month>='2027-01'
               AND p.active=1
-              AND p.fee_exempt=0
               AND p.monthly_fee>0
+              AND (
+                  p.fee_exempt=0
+                  OR (
+                      COALESCE(p.fee_exempt_type, 'permanent')<>'permanent'
+                      AND p.fee_exempt_until IS NOT NULL
+                      AND mc.month > p.fee_exempt_until
+                  )
+              )
             GROUP BY mc.id
             ORDER BY p.last_name, p.first_name
         """, (selected_month,)).fetchall()
@@ -2261,12 +2317,11 @@ def unpaid_fees():
 
         # Dla bieżącego i przyszłych miesięcy aktualizujemy
         # wyłącznie naliczenia bez przypisanych wpłat.
-        if selected_month >= current_month:
+        if selected_month >= current_month and selected_month >= "2027-01":
             eligible = db.execute("""
                 SELECT id
                 FROM players
                 WHERE active=1
-                  AND fee_exempt=0
                   AND monthly_fee>0
                   AND substr(created_at, 1, 7)<=?
             """, (selected_month,)).fetchall()
@@ -2283,8 +2338,16 @@ def unpaid_fees():
                 ON mc.player_id=p.id AND mc.month=?
             LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
             WHERE p.active=1
-              AND p.fee_exempt=0
               AND p.monthly_fee>0
+              AND mc.month>='2027-01'
+              AND (
+                  p.fee_exempt=0
+                  OR (
+                      COALESCE(p.fee_exempt_type, 'permanent')<>'permanent'
+                      AND p.fee_exempt_until IS NOT NULL
+                      AND mc.month > p.fee_exempt_until
+                  )
+              )
               AND substr(p.created_at, 1, 7)<=?
               AND (? = '' OR p.group_name = ?)
             GROUP BY p.id, mc.id
@@ -3783,13 +3846,25 @@ def player_new():
 
             photo = save_photo(request.files.get("photo"))
             fee_exempt = 1 if request.form.get("fee_exempt") == "1" else 0
+            fee_exempt_type = request.form.get("fee_exempt_type", "permanent")
+            if fee_exempt_type not in ("permanent", "funding", "other"):
+                raise ValueError("Nieprawidłowy rodzaj zwolnienia.")
+            fee_exempt_until = request.form.get("fee_exempt_until", "").strip() or None
+            if fee_exempt_until:
+                try:
+                    datetime.strptime(fee_exempt_until, "%Y-%m")
+                except ValueError:
+                    raise ValueError("Data końca zwolnienia musi mieć format RRRR-MM.")
+            fee_exempt_reason = request.form.get("fee_exempt_reason", "").strip()
 
             with connect() as db:
                 db.execute("""
                     INSERT INTO players
                     (first_name,last_name,birth_date,pzpn_number,pzpn_registration_date,
-                     group_name,parent_name,phone,email,monthly_fee,fee_exempt,photo,active,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)
+                     group_name,parent_name,phone,email,monthly_fee,fee_exempt,
+                     fee_exempt_type,fee_exempt_until,fee_exempt_reason,
+                     photo,active,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
                 """, (
                     first, last,
                     request.form.get("birth_date", ""),
@@ -3799,7 +3874,9 @@ def player_new():
                     request.form.get("parent_name", "").strip(),
                     request.form.get("phone", "").strip(),
                     request.form.get("email", "").strip(),
-                    fee, fee_exempt, photo, datetime.now().isoformat(timespec="seconds")
+                    fee, fee_exempt, fee_exempt_type, fee_exempt_until,
+                    fee_exempt_reason, photo,
+                    datetime.now().isoformat(timespec="seconds")
                 ))
 
             flash("Zawodnik został dodany.", "success")
@@ -3816,8 +3893,11 @@ def player_detail(player_id):
     current_month = datetime.now().strftime("%Y-%m")
 
     with connect() as db:
-        if not player["fee_exempt"] and player["active"]:
-            month = (player["created_at"] or datetime.now().isoformat())[:7]
+        if player["active"] and current_month >= "2027-01":
+            month = max(
+                "2027-01",
+                (player["created_at"] or datetime.now().isoformat())[:7]
+            )
 
             while month <= current_month:
                 ensure_monthly_charge(db, player_id, month)
@@ -3979,9 +4059,6 @@ def payment_new(player_id):
 
     if request.method == "POST":
         try:
-            if player["fee_exempt"]:
-                raise ValueError("Ten zawodnik jest zwolniony z opłat.")
-
             raw_amount = request.form.get("amount", "").strip().replace(",", ".")
             amount_decimal = Decimal(raw_amount) * 100
             if amount_decimal != amount_decimal.to_integral_value():
@@ -4001,7 +4078,7 @@ def payment_new(player_id):
                 raise ValueError("Składka zawodnika wynosi 0 zł. Nie można automatycznie rozliczyć wpłaty.")
 
             created = player["created_at"] or "2026-12-01"
-            first_month = created[:7]
+            first_month = max("2027-01", created[:7])
             payment_month = parsed_date.strftime("%Y-%m")
             if payment_month < first_month:
                 raise ValueError("Data wpłaty nie może poprzedzać miesiąca dodania zawodnika.")
@@ -4308,6 +4385,16 @@ def player_edit(player_id):
                 raise ValueError("Składka nie może być ujemna.")
 
             fee_exempt = 1 if request.form.get("fee_exempt") == "1" else 0
+            fee_exempt_type = request.form.get("fee_exempt_type", "permanent")
+            if fee_exempt_type not in ("permanent", "funding", "other"):
+                raise ValueError("Nieprawidłowy rodzaj zwolnienia.")
+            fee_exempt_until = request.form.get("fee_exempt_until", "").strip() or None
+            if fee_exempt_until:
+                try:
+                    datetime.strptime(fee_exempt_until, "%Y-%m")
+                except ValueError:
+                    raise ValueError("Data końca zwolnienia musi mieć format RRRR-MM.")
+            fee_exempt_reason = request.form.get("fee_exempt_reason", "").strip()
             photo = player["photo"]
             new_photo = save_photo(request.files.get("photo"))
             if new_photo:
@@ -4318,7 +4405,8 @@ def player_edit(player_id):
                     UPDATE players SET
                     first_name=?,last_name=?,birth_date=?,pzpn_number=?,
                     pzpn_registration_date=?,group_name=?,parent_name=?,phone=?,
-                    email=?,monthly_fee=?,fee_exempt=?,photo=?
+                    email=?,monthly_fee=?,fee_exempt=?,fee_exempt_type=?,
+                    fee_exempt_until=?,fee_exempt_reason=?,photo=?
                     WHERE id=?
                 """, (
                     first, last,
@@ -4329,7 +4417,8 @@ def player_edit(player_id):
                     request.form.get("parent_name", "").strip(),
                     request.form.get("phone", "").strip(),
                     request.form.get("email", "").strip(),
-                    fee, fee_exempt, photo, player_id
+                    fee, fee_exempt, fee_exempt_type, fee_exempt_until,
+                    fee_exempt_reason, photo, player_id
                 ))
 
             flash("Dane zawodnika zostały zapisane.", "success")

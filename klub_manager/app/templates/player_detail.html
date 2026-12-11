@@ -15,7 +15,16 @@
 <div><span class="muted">Numer ewidencyjny PZPN</span><p>{{ player.pzpn_number or '—' }}</p></div>
 <div><span class="muted">Data zgłoszenia do PZPN</span><p>{{ player.pzpn_registration_date or '—' }}</p></div>
 <div><span class="muted">Grupa treningowa</span><p>{{ player.group_name or '—' }}</p></div>
-<div><span class="muted">Składka miesięczna</span><p><b>{{ player.monthly_fee|money }}</b></p>{% if player.fee_exempt %}<p><b>Zwolniony z opłaty</b></p>{% endif %}</div>
+<div>
+<span class="muted">Składka miesięczna</span>
+<p><b>{{ player.monthly_fee|money }}</b></p>
+{% if player.fee_exempt %}
+<p><b>Zwolniony z opłaty</b></p>
+<p>Rodzaj: {{ {'permanent': 'Zwolnienie stałe', 'funding': 'Program dofinansowania', 'other': 'Inne'}.get(player.fee_exempt_type or 'permanent', 'Zwolnienie stałe') }}</p>
+{% if player.fee_exempt_until %}<p>Do: {{ player.fee_exempt_until }} (włącznie)</p>{% endif %}
+{% if player.fee_exempt_reason %}<p>Powód: {{ player.fee_exempt_reason }}</p>{% endif %}
+{% endif %}
+</div>
 </div>
 <hr style="border:0;border-top:1px solid #e6ebf0;margin:20px 0">
 <h3>Dane rodzica</h3>
@@ -166,7 +175,12 @@ Usprawiedliwiony
 <div><span class="muted">Nadpłata</span><p><b>{{ overpayment|money }}</b></p></div>
 </div>
 {% if player.fee_exempt %}
-<p class="muted">Zawodnik jest zwolniony z opłat.</p>
+<p class="muted">
+Zawodnik jest zwolniony z opłat
+{% if player.fee_exempt_type == 'funding' %}(program dofinansowania){% elif player.fee_exempt_type == 'other' %}(inne){% else %}(zwolnienie stałe){% endif %}.
+{% if player.fee_exempt_until %}Zwolnienie obowiązuje do {{ player.fee_exempt_until }} włącznie.{% endif %}
+{% if player.fee_exempt_reason %} Powód: {{ player.fee_exempt_reason }}.{% endif %}
+</p>
 {% elif charges %}
 <table>
 <tr><th>Miesiąc</th><th>Należność</th><th>Zapłacono</th><th>Pozostało</th></tr>
