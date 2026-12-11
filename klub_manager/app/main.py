@@ -16,6 +16,27 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
+POLISH_MONTHS = [
+    "styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec",
+    "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"
+]
+
+
+def build_month_options(current_month):
+    year, number = map(int, current_month.split("-"))
+    current_index = year * 12 + number - 1
+    start_index = 2026 * 12 + 10  # listopad 2026
+    end_index = current_index + 12
+
+    options = []
+    for index in range(start_index, end_index + 1):
+        y, m = divmod(index, 12)
+        options.append({
+            "value": f"{y:04d}-{m + 1:02d}",
+            "label": f"{POLISH_MONTHS[m]} {y}"
+        })
+    return options
+
 DATA = "/data"
 DB = os.environ.get("KLUB_MANAGER_DB", os.path.join(DATA, "klub_manager.db"))
 PHOTOS = os.path.join(DATA, "photos")
@@ -2175,18 +2196,8 @@ def monthly_report():
     init_db()
     current_month = datetime.now().strftime("%Y-%m")
 
-    # Lista 25 miesięcy: 12 wstecz, bieżący i 12 do przodu.
-    year, number = map(int, current_month.split("-"))
-    base_index = year * 12 + number - 1
-    month_options = []
-
-    for offset in range(-12, 13):
-        y, m = divmod(base_index + offset, 12)
-        month_value = f"{y:04d}-{m + 1:02d}"
-        month_options.append({
-            "value": month_value,
-            "label": f"{m + 1:02d}.{y}"
-        })
+    # Lista miesięcy od listopada 2026 do 12 miesięcy naprzód.
+    month_options = build_month_options(current_month)
 
     selected_month = request.args.get("month", current_month)
     allowed_months = [item["value"] for item in month_options]
@@ -2281,17 +2292,7 @@ def unpaid_fees():
     init_db()
     current_month = datetime.now().strftime("%Y-%m")
 
-    year, number = map(int, current_month.split("-"))
-    base_index = year * 12 + number - 1
-    month_options = []
-
-    for offset in range(-12, 13):
-        y, m = divmod(base_index + offset, 12)
-        month_value = f"{y:04d}-{m + 1:02d}"
-        month_options.append({
-            "value": month_value,
-            "label": f"{m + 1:02d}.{y}"
-        })
+    month_options = build_month_options(current_month)
 
     selected_month = request.args.get("month", current_month)
     selected_group = request.args.get("group", "").strip()
