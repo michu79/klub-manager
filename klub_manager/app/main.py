@@ -1650,9 +1650,11 @@ def trainer_attendance():
     if request.method == "POST":
         selected_date = request.form.get("date", today).strip()
         selected_group = request.form.get("group", "").strip()
+        selected_guest_group = request.form.get("guest_group", "").strip()
     else:
         selected_date = request.args.get("date", today).strip()
         selected_group = request.args.get("group", "").strip()
+        selected_guest_group = request.args.get("guest_group", "").strip()
     selected_session_id = None
 
     try:
@@ -1687,6 +1689,21 @@ def trainer_attendance():
 
         if selected_group and selected_group not in groups:
             abort(403)
+
+        guest_groups = [
+            row["group_name"] for row in db.execute("""
+                SELECT DISTINCT pg.group_name
+                FROM player_groups pg
+                JOIN players p ON p.id=pg.player_id
+                WHERE p.active=1 AND pg.group_name != ?
+                ORDER BY pg.group_name
+            """, (selected_group,)).fetchall()
+        ]
+
+        if selected_guest_group not in guest_groups:
+            if selected_guest_group:
+                abort(400)
+            selected_guest_group = guest_groups[0] if guest_groups else ""
 
         if selected_group and selected_group != coach["last_attendance_group"]:
             db.execute("""
@@ -1828,9 +1845,13 @@ def trainer_attendance():
                         abort(400)
 
                     guest = db.execute("""
-                        SELECT id FROM players
-                        WHERE id=? AND active=1
-                    """, (player_id,)).fetchone()
+                        SELECT p.id FROM players p
+                        WHERE p.id=? AND p.active=1
+                          AND EXISTS (
+                              SELECT 1 FROM player_groups pg
+                              WHERE pg.player_id=p.id AND pg.group_name=?
+                          )
+                    """, (player_id, selected_guest_group)).fetchone()
 
                     if not guest:
                         abort(404)
@@ -1863,7 +1884,8 @@ def trainer_attendance():
                 "trainer_attendance",
                 group=selected_group,
                 date=selected_date,
-                session_id=selected_session_id
+                session_id=selected_session_id,
+                guest_group=selected_guest_group
             ))
 
         schedules = db.execute("""
@@ -1963,19 +1985,20 @@ def trainer_attendance():
 
             if selected_session["status"] != "cancelled":
                 other_players = db.execute("""
-                    SELECT p.id, p.first_name, p.last_name
+                    SELECT DISTINCT p.id, p.first_name, p.last_name
                     FROM players p
-                    WHERE p.active=1
+                    JOIN player_groups pg ON pg.player_id=p.id
+                    WHERE p.active=1 AND pg.group_name=?
                       AND NOT EXISTS (
-                          SELECT 1 FROM player_groups pg
-                          WHERE pg.player_id=p.id AND pg.group_name=?
+                          SELECT 1 FROM player_groups own
+                          WHERE own.player_id=p.id AND own.group_name=?
                       )
                       AND NOT EXISTS (
                           SELECT 1 FROM training_attendance ta
                           WHERE ta.session_id=? AND ta.player_id=p.id
                       )
                     ORDER BY p.last_name, p.first_name
-                """, (selected_group, selected_session_id)).fetchall()
+                """, (selected_guest_group, selected_group, selected_session_id)).fetchall()
 
     return render_template(
         "trainer_attendance.html",
@@ -1993,7 +2016,9 @@ def trainer_attendance():
         selected_session=selected_session,
         attendance_players=attendance_players,
         guest_players=guest_players,
-        other_players=other_players
+        other_players=other_players,
+        guest_groups=guest_groups,
+        selected_guest_group=selected_guest_group
     )
 
 

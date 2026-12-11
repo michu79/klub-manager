@@ -207,31 +207,51 @@
             <p class="muted">Nie dodano gości.</p>
         {% endif %}
 
-        {% if other_players %}
-        <form method="post">
-            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-            <input type="hidden" name="action" value="add_guest">
+        {% if guest_groups %}
+        <form method="get" style="margin-bottom: 12px;">
             <input type="hidden" name="group" value="{{ selected_group }}">
             <input type="hidden" name="date" value="{{ selected_date }}">
             <input type="hidden" name="session_id" value="{{ selected_session.id }}">
 
-            <label>Dodaj zawodnika jako gościa</label>
-            <select name="player_id" required>
-                <option value="">Wybierz zawodnika</option>
-                {% for player in other_players %}
-                    <option value="{{ player.id }}">{{ player.last_name }} {{ player.first_name }}</option>
+            <label>Filtruj gości według grupy</label>
+            <select name="guest_group" onchange="this.form.submit()">
+                {% for group_name in guest_groups %}
+                    <option value="{{ group_name }}" {% if group_name == selected_guest_group %}selected{% endif %}>{{ group_name }}</option>
                 {% endfor %}
             </select>
-
-            <label>Status</label>
-            <select name="guest_status" required>
-                <option value="present">Obecny</option>
-                <option value="absent">Nieobecny</option>
-                <option value="excused">Usprawiedliwiony</option>
-            </select>
-
-            <button type="submit">Dodaj gościa</button>
         </form>
+
+            {% if other_players %}
+            <form method="post">
+                <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                <input type="hidden" name="action" value="add_guest">
+                <input type="hidden" name="group" value="{{ selected_group }}">
+                <input type="hidden" name="date" value="{{ selected_date }}">
+                <input type="hidden" name="session_id" value="{{ selected_session.id }}">
+                <input type="hidden" name="guest_group" value="{{ selected_guest_group }}">
+
+                <label>Dodaj zawodnika jako gościa</label>
+                <select name="player_id" required>
+                    <option value="">Wybierz zawodnika</option>
+                    {% for player in other_players %}
+                        <option value="{{ player.id }}">{{ player.last_name }} {{ player.first_name }}</option>
+                    {% endfor %}
+                </select>
+
+                <label>Status</label>
+                <select name="guest_status" required>
+                    <option value="present">Obecny</option>
+                    <option value="absent">Nieobecny</option>
+                    <option value="excused">Usprawiedliwiony</option>
+                </select>
+
+                <button type="submit">Dodaj gościa</button>
+            </form>
+            {% else %}
+                <p class="muted">Brak dostępnych zawodników w wybranej grupie.</p>
+            {% endif %}
+        {% else %}
+            <p class="muted">Brak innych grup z aktywnymi zawodnikami.</p>
         {% endif %}
 
         <hr>
