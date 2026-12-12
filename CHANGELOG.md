@@ -1,5 +1,14 @@
 # Changelog
 
+## Wersja 1.3.19 - 2026-12-12
+
+- Uporządkowano menu główne w sekcje: Klub, Finanse, Organizacja i Administracja.
+- Wprowadzono rozwijane sekcje menu, domyślnie zwinięte.
+- Panel główny pozostaje zawsze widoczny.
+- Przeniesiono odnośniki do trenerów do sekcji Organizacja.
+- Dostosowano układ menu do urządzeń mobilnych.
+- Zachowano dotychczasowe ograniczenia dostępu do funkcji administratora.
+
 ## Wersja 1.3.18 - 2026-12-12
 
 - Dodano wyświetlanie zakresów roczników przy nazwach grup we wszystkich widokach i formularzach.
