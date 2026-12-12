@@ -24,7 +24,7 @@
     {% if groups %}
     <ul>
         {% for group in groups %}
-        <li>{{ group }}</li>
+        <li>{{ group|group_label }}</li>
         {% endfor %}
     </ul>
     {% else %}

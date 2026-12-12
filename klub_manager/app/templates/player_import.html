@@ -23,7 +23,7 @@
         <select name="group_name" required>
             <option value="">-- Wybierz grupę --</option>
             {% for group in groups %}
-            <option value="{{ group }}" {% if selected_group == group %}selected{% endif %}>{{ group }}</option>
+            <option value="{{ group }}" {% if selected_group == group %}selected{% endif %}>{{ group|group_label }}</option>
             {% endfor %}
         </select>
 
@@ -99,7 +99,7 @@
         <input type="hidden" name="group_name" value="{{ selected_group }}">
         <textarea name="raw_text" hidden>{{ raw_text }}</textarea>
         <p>Nowi zawodnicy zostaną dodani, a istniejący przypisani do grupy
-           <strong>{{ selected_group }}</strong>. Nowym zawodnikom zostanie ustawiona
+           <strong>{{ selected_group|group_label }}</strong>. Nowym zawodnikom zostanie ustawiona
            składka 80 zł. U istniejących zawodników dopasowanych po imieniu i nazwisku
            zostanie uzupełniony numer PZPN, data zgłoszenia (jeśli jej brakuje)
            oraz data urodzenia (jeśli jej brakuje). Pozostałe dane, składki,

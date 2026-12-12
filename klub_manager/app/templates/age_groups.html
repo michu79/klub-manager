@@ -21,12 +21,12 @@
 </div>
 
 <h3>Grupy piłkarskie</h3>
-<p class="muted">Podaj roczniki urodzenia zawodników przypisane do każdej grupy. Puste pole „Rocznik do” oznacza brak górnej granicy.</p>
+<p class="muted">Podaj zakres roczników. Puste „Rocznik od” oznacza brak dolnej granicy (starsi), a puste „Rocznik do” — brak górnej granicy (młodsi).</p>
 
 {% for group in groups %}
 {% if group.sport == 'football' %}
 <div class="card">
-<h4>{{ group.group_name }}</h4>
+<h4>{{ group.group_name|group_label }}</h4>
 <div class="grid">
 <div>
 <label>Nazwa grupy</label>
@@ -35,7 +35,7 @@
 <div>
 <label>Rocznik od</label>
 <input type="number" name="year_from_{{ group.id }}"
-       value="{{ group.year_from }}" min="2000" max="2100" required>
+       value="{{ group.year_from if group.year_from is not none else '' }}" min="2000" max="2100">
 </div>
 <div>
 <label>Rocznik do</label>

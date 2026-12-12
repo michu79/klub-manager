@@ -1,4 +1,5 @@
 from flask import Flask, render_template, request, redirect, url_for, flash, send_from_directory, session, abort
+from jinja2 import pass_context
 import sqlite3
 import csv
 import json
@@ -17,7 +18,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.17"
+APP_VERSION = "1.3.18"
 
 @app.context_processor
 def inject_app_version():
@@ -643,11 +644,11 @@ def init_db():
                 year_to INTEGER,
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 CHECK (
-                    (sport = 'football' AND year_from IS NOT NULL)
+                    (sport = 'football' AND (year_from IS NOT NULL OR year_to IS NOT NULL))
                     OR
                     (sport = 'volleyball' AND year_from IS NULL AND year_to IS NULL)
                 ),
-                CHECK (year_to IS NULL OR year_from <= year_to)
+                CHECK (year_from IS NULL OR year_to IS NULL OR year_from <= year_to)
             )
         """)
 
@@ -667,6 +668,42 @@ def init_db():
                 ("Skrzat", "football", 2020, None, 6),
                 ("Siatkówka", "volleyball", None, None, 7),
             ])
+
+        age_ranges_sql = db.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='age_group_ranges'"
+        ).fetchone()["sql"]
+
+        if "(sport = 'football' AND year_from IS NOT NULL)" in age_ranges_sql:
+            db.execute("""
+                CREATE TABLE age_group_ranges_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_name TEXT NOT NULL UNIQUE,
+                    sport TEXT NOT NULL,
+                    year_from INTEGER,
+                    year_to INTEGER,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    CHECK (
+                        (sport = 'football' AND (year_from IS NOT NULL OR year_to IS NOT NULL))
+                        OR
+                        (sport = 'volleyball' AND year_from IS NULL AND year_to IS NULL)
+                    ),
+                    CHECK (year_from IS NULL OR year_to IS NULL OR year_from <= year_to)
+                )
+            """)
+            db.execute("""
+                INSERT INTO age_group_ranges_new
+                    (id, group_name, sport, year_from, year_to, sort_order)
+                SELECT id, group_name, sport, year_from, year_to, sort_order
+                FROM age_group_ranges
+            """)
+            db.execute("DROP TABLE age_group_ranges")
+            db.execute("ALTER TABLE age_group_ranges_new RENAME TO age_group_ranges")
+
+        db.execute("""
+            INSERT OR IGNORE INTO age_group_ranges
+                (group_name, sport, year_from, year_to, sort_order)
+            VALUES ('Senior', 'football', NULL, 2010, 0)
+        """)
 
         # Jednorazowe przeniesienie obecnego hasła do konta admin.
         if not db.execute(
@@ -954,10 +991,58 @@ def logout():
 @app.context_processor
 def common():
     session.setdefault("_csrf", secrets.token_urlsafe(32))
+
+    group_labels = {}
+    try:
+        with connect() as db:
+            rows = db.execute("""
+                SELECT group_name, sport, year_from, year_to
+                FROM age_group_ranges
+            """).fetchall()
+
+        for row in rows:
+            name = row["group_name"]
+
+            if row["sport"] == "volleyball":
+                group_labels[name] = name
+            elif row["year_from"] is None and row["year_to"] is not None:
+                group_labels[name] = f"{name} ({row['year_to']} i starsi)"
+            elif row["year_to"] is None and row["year_from"] is not None:
+                group_labels[name] = f"{name} ({row['year_from']}+)"
+            elif row["year_from"] == row["year_to"]:
+                group_labels[name] = f"{name} ({row['year_from']})"
+            elif row["year_from"] is not None and row["year_to"] is not None:
+                group_labels[name] = f"{name} ({row['year_from']}–{row['year_to']})"
+            else:
+                group_labels[name] = name
+    except sqlite3.Error:
+        pass
+
     return {
         "csrf_token": session["_csrf"],
         "is_admin": session.get("role") == "admin",
+        "group_labels": group_labels,
     }
+
+
+@app.template_filter("group_label")
+@pass_context
+def group_label(context, value):
+    if not value:
+        return value or "—"
+
+    labels = context.get("group_labels", {})
+
+    if value in labels:
+        return labels[value]
+
+    if isinstance(value, str) and ", " in value:
+        return ", ".join(
+            labels.get(group.strip(), group.strip())
+            for group in value.split(", ")
+        )
+
+    return value
 
 @app.route("/users", methods=["GET", "POST"])
 def users():
@@ -1933,19 +2018,25 @@ def admin_age_groups():
                     names.add(name.casefold())
 
                     if row["sport"] == "football":
-                        year_from = int(request.form.get(
+                        year_from_raw = request.form.get(
                             f"year_from_{group_id}", ""
-                        ))
+                        ).strip()
                         year_to_raw = request.form.get(
                             f"year_to_{group_id}", ""
                         ).strip()
+
+                        year_from = int(year_from_raw) if year_from_raw else None
                         year_to = int(year_to_raw) if year_to_raw else None
 
-                        if year_from < 2000 or year_from > 2100:
+                        if year_from is None and year_to is None:
+                            raise ValueError(
+                                f"Podaj przynajmniej jeden rocznik dla grupy {name}."
+                            )
+                        if year_from is not None and not 2000 <= year_from <= 2100:
                             raise ValueError(f"Nieprawidłowy rocznik grupy {name}.")
-                        if year_to is not None and (
-                            year_to < year_from or year_to > 2100
-                        ):
+                        if year_to is not None and not 2000 <= year_to <= 2100:
+                            raise ValueError(f"Nieprawidłowy rocznik grupy {name}.")
+                        if year_from is not None and year_to is not None and year_from > year_to:
                             raise ValueError(f"Nieprawidłowy zakres roczników grupy {name}.")
                     else:
                         year_from = None

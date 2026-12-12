@@ -1,5 +1,13 @@
 # Changelog
 
+## Wersja 1.3.18 - 2026-12-12
+
+- Dodano wyświetlanie zakresów roczników przy nazwach grup we wszystkich widokach i formularzach.
+- Etykiety grup są generowane dynamicznie na podstawie konfiguracji roczników.
+- Dodano obsługę grupy Senior obejmującej rocznik 2010 i starsze.
+- Zachowano oryginalne nazwy grup w danych, formularzach i powiązaniach aplikacji.
+- Rozszerzono konfigurację zakresów o możliwość określenia wyłącznie górnej lub dolnej granicy rocznika.
+
 ## Wersja 1.3.17 - 2026-12-12
 
 - Dodano dziennik zdarzeń dostępny wyłącznie dla administratora.

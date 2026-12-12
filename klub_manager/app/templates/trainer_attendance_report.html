@@ -10,7 +10,7 @@
         <label for="group">Grupa treningowa</label>
         <select id="group" name="group" required>
             {% for group in groups %}
-                <option value="{{ group }}" {% if group == selected_group %}selected{% endif %}>{{ group }}</option>
+                <option value="{{ group }}" {% if group == selected_group %}selected{% endif %}>{{ group|group_label }}</option>
             {% endfor %}
         </select>
 
@@ -45,7 +45,7 @@
 
 {% if selected_group and view == 'month' %}
 <div class="card">
-    <h3>{{ selected_group }} — {{ selected_month_label }} {{ selected_year }}</h3>
+    <h3>{{ selected_group|group_label }} — {{ selected_month_label }} {{ selected_year }}</h3>
     <div class="grid">
         <div class="card">
             <div class="muted">Zaplanowane treningi</div>
@@ -125,7 +125,7 @@
 
 {% if selected_group and view == 'year' %}
 <div class="card">
-    <h3>{{ selected_group }} — podsumowanie roku {{ selected_year }}</h3>
+    <h3>{{ selected_group|group_label }} — podsumowanie roku {{ selected_year }}</h3>
     <div class="grid">
         <div class="card">
             <div class="muted">Zaplanowane treningi</div>

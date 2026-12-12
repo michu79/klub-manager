@@ -10,7 +10,7 @@
         <select name="group" required>
             <option value="">Wybierz grupę</option>
             {% for group in groups %}
-                <option value="{{ group }}" {% if group == selected_group %}selected{% endif %}>{{ group }}</option>
+                <option value="{{ group }}" {% if group == selected_group %}selected{% endif %}>{{ group|group_label }}</option>
             {% endfor %}
         </select>
         <input type="hidden" name="date" value="{{ selected_date }}">
@@ -20,7 +20,7 @@
 
 {% if selected_group %}
 <div class="card">
-    <h3>Tydzień – {{ selected_group }}</h3>
+    <h3>Tydzień – {{ selected_group|group_label }}</h3>
     <div class="week-navigation">
         <a class="btn secondary"
            href="{{ url_for('trainer_attendance', group=selected_group, date=previous_week) }}">
@@ -123,7 +123,7 @@
 <div class="card">
     <h3>Lista obecności</h3>
     <p>
-        <strong>{{ selected_session.group_name }}</strong> |
+        <strong>{{ selected_session.group_name|group_label }}</strong> |
         {{ selected_date }} |
         {{ selected_session.start_time }}–{{ selected_session.end_time }}
     </p>
@@ -216,7 +216,7 @@
             <label>Filtruj gości według grupy</label>
             <select name="guest_group" onchange="this.form.submit()">
                 {% for group_name in guest_groups %}
-                    <option value="{{ group_name }}" {% if group_name == selected_guest_group %}selected{% endif %}>{{ group_name }}</option>
+                    <option value="{{ group_name }}" {% if group_name == selected_guest_group %}selected{% endif %}>{{ group_name|group_label }}</option>
                 {% endfor %}
             </select>
         </form>

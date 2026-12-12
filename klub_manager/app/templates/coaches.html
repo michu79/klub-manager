@@ -52,7 +52,7 @@
                 {% for coach in coaches %}
                 <tr>
                     <td><strong>{{ coach.first_name }} {{ coach.last_name }}</strong></td>
-                    <td>{{ coach.groups or "Brak przypisanych grup" }}</td>
+                    <td>{{ coach.groups|group_label if coach.groups else "Brak przypisanych grup" }}</td>
                     <td>{{ coach.hourly_rate|money }}</td>
                     <td>{{ coach.license_type }}</td>
                     <td>

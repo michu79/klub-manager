@@ -130,7 +130,7 @@
                             {{ member.position }}.
                             <b>{{ member.first_name }} {{ member.last_name }}</b>
                             {% if member.group_name %}
-                                – {{ member.group_name }}
+                                – {{ member.group_name|group_label }}
                             {% endif %}
                             {% if not member.active %}
                                 <span class="muted">(nieaktywny)</span>
@@ -241,7 +241,7 @@
                                 <b>{{ p.first_name }} {{ p.last_name }}</b>
 
                                 {% if p.group_name %}
-                                    <span class="muted">({{ p.group_name }})</span>
+                                    <span class="muted">({{ p.group_name|group_label }})</span>
                                 {% endif %}
 
                                 {% if p.assigned_family_id and p.assigned_family_id != family.id %}

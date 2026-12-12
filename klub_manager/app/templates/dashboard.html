@@ -75,7 +75,7 @@ Ostatnia wpłata: {{ last_payment.payment_date }}
 {% for p in recent %}
 <tr>
 <td><a href="{{ url_for('player_detail',player_id=p.id) }}">{{ p.first_name }} {{ p.last_name }}</a></td>
-<td>{{ p.group_name or '—' }}</td>
+<td>{{ p.group_name|group_label }}</td>
 <td>{{ 'Aktywny' if p.active else 'Nieaktywny' }}</td>
 </tr>
 {% endfor %}

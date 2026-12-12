@@ -17,7 +17,7 @@
             <option value="">Wszystkie grupy</option>
             {% for group in group_options %}
             <option value="{{ group }}" {% if group == selected_group %}selected{% endif %}>
-                {{ group }}
+                {{ group|group_label }}
             </option>
             {% endfor %}
         </select>
@@ -41,7 +41,7 @@
         {% for player in players %}
         <tr>
             <td>{{ player.first_name }} {{ player.last_name }}</td>
-            <td>{{ player.group_name or "—" }}</td>
+            <td>{{ player.group_name|group_label }}</td>
             <td>{{ player.required|money }}</td>
             <td>{{ player.paid|money }}</td>
             <td><b>{{ player.remaining|money }}</b></td>

@@ -100,12 +100,26 @@ Zwolniony z opłaty miesięcznej
 
         const year = Number(date.slice(0, 4));
         const match = ranges.find(item =>
-            year >= item.year_from &&
+            item.sport === 'football' &&
+            (item.year_from === null || year >= item.year_from) &&
             (item.year_to === null || year <= item.year_to)
         );
 
+        function formatGroupLabel(item) {
+            if (item.year_from === null && item.year_to !== null) {
+                return `${item.group_name} (${item.year_to} i starsi)`;
+            }
+            if (item.year_to === null && item.year_from !== null) {
+                return `${item.group_name} (${item.year_from}+)`;
+            }
+            if (item.year_from === item.year_to) {
+                return `${item.group_name} (${item.year_from})`;
+            }
+            return `${item.group_name} (${item.year_from}–${item.year_to})`;
+        }
+
         suggestion.textContent = match
-            ? `Sugerowana grupa: ${match.group_name} (rocznik ${year}).`
+            ? `Sugerowana grupa: ${formatGroupLabel(match)} (rocznik ${year}).`
             : `Brak skonfigurowanej grupy piłkarskiej dla rocznika ${year}.`;
     }
 

@@ -14,7 +14,7 @@
 <div><span class="muted">Data urodzenia</span><p>{{ player.birth_date or '—' }}</p></div>
 <div><span class="muted">Numer ewidencyjny PZPN</span><p>{{ player.pzpn_number or '—' }}</p></div>
 <div><span class="muted">Data zgłoszenia do PZPN</span><p>{{ player.pzpn_registration_date or '—' }}</p></div>
-<div><span class="muted">Grupa treningowa</span><p>{{ player.group_name or '—' }}</p></div>
+<div><span class="muted">Grupa treningowa</span><p>{{ player.group_name|group_label }}</p></div>
 <div>
 <span class="muted">Składka miesięczna</span>
 <p><b>{{ player.monthly_fee|money }}</b></p>
@@ -150,7 +150,7 @@ Umowa podpisana
 <tr>
 <td>{{ a.training_date }}</td>
 <td>{{ a.start_time }}–{{ a.end_time }}</td>
-<td>{{ a.group_name }}{% if a.is_guest %} <span class="muted">(gość)</span>{% endif %}</td>
+<td>{{ a.group_name|group_label }}{% if a.is_guest %} <span class="muted">(gość)</span>{% endif %}</td>
 <td>
 {% if a.status == 'present' %}
 <b style="color:green">Obecny</b>

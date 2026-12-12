@@ -19,7 +19,7 @@
                     {% for group in groups %}
                     <option value="{{ group }}"
                         {% if group == selected_group %}selected{% endif %}>
-                        {{ group }}
+                        {{ group|group_label }}
                     </option>
                     {% endfor %}
                 </select>
@@ -62,7 +62,7 @@
             {% for group in groups %}
             <option value="{{ group }}"
                 {% if group == selected_group %}selected{% endif %}>
-                {{ group }}
+                {{ group|group_label }}
             </option>
             {% endfor %}
         </select>
@@ -82,7 +82,7 @@
             <tbody>
                 {% for item in schedules %}
                 <tr>
-                    <td><strong>{{ item.group_name }}</strong></td>
+                    <td><strong>{{ item.group_name|group_label }}</strong></td>
                     <td>{{ weekdays[item.weekday] }}</td>
                     <td>{{ item.start_time }}–{{ item.end_time }}</td>
                     <td>
@@ -99,7 +99,7 @@
                                     {% for group in groups %}
                                     <option value="{{ group }}"
                                         {% if group == item.group_name %}selected{% endif %}>
-                                        {{ group }}
+                                        {{ group|group_label }}
                                     </option>
                                     {% endfor %}
                                 </select>

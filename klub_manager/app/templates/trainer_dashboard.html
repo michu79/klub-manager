@@ -8,7 +8,7 @@
         <div class="grid">
         {% for group in groups %}
             <div class="card">
-                <h3>{{ group.group_name }}</h3>
+                <h3>{{ group.group_name|group_label }}</h3>
                 <p class="muted">Zawodnicy: {{ group.player_count }}</p>
                 <div class="actions">
                     <a class="btn" href="{{ url_for('trainer_attendance', group=group.group_name) }}">Frekwencja</a>

@@ -39,7 +39,7 @@
         <input type="checkbox" name="groups" value="{{ group }}"
                style="width:auto"
                {% if coach and group in assigned_groups %}checked{% endif %}>
-        {{ group }}
+        {{ group|group_label }}
     </label>
     {% endfor %}
 </div>
