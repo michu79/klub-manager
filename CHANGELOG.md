@@ -1,5 +1,14 @@
 # Changelog
 
+## Wersja 1.3.17 - 2026-12-12
+
+- Dodano dziennik zdarzeń dostępny wyłącznie dla administratora.
+- Dodano rejestrowanie logowań, wylogowań oraz nieudanych prób logowania.
+- Dodano audyt operacji na zawodnikach, grupach, rodzinach, wpłatach, rozliczeniach, imporcie PZPN i dokumentach.
+- Dodano filtrowanie i stronicowanie historii zdarzeń.
+- Dziennik przechowuje informacje o zmianach przed i po operacji; wpisy są dostępne tylko do odczytu.
+- Wyłączono z audytu zmiany trenerów, kont użytkowników i uprawnień oraz frekwencję treningową.
+
 ## Wersja 1.3.16 - 2026-12-11
 
 - Dodano wyświetlanie numeru wersji Klub Managera w stopce wszystkich stron aplikacji.

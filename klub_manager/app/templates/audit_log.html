@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Dziennik zdarzeń</h2>
+<div class="card">
+<form method="get">
+<div class="form-grid">
+<label>Od daty<input type="date" name="date_from" value="{{ date_from }}"></label>
+<label>Do daty<input type="date" name="date_to" value="{{ date_to }}"></label>
+<label>Użytkownik<input type="text" name="username" value="{{ username }}"></label>
+<label>Operacja
+<select name="action"><option value="">Wszystkie</option>
+{% for item in actions %}<option value="{{ item }}" {% if action == item %}selected{% endif %}>{{ item }}</option>{% endfor %}
+</select></label>
+<label>Typ obiektu
+<select name="entity_type"><option value="">Wszystkie</option>
+{% for item in entity_types %}<option value="{{ item }}" {% if entity_type == item %}selected{% endif %}>{{ item }}</option>{% endfor %}
+</select></label>
+</div>
+<button type="submit">Filtruj</button>
+<a href="{{ url_for('admin_audit_log') }}">Wyczyść filtry</a>
+</form>
+</div>
+<p>Łącznie wpisów: <strong>{{ total }}</strong></p>
+<div class="card">
+{% if rows %}
+<div style="overflow-x:auto">
+<table>
+<thead><tr><th>Data i godzina</th><th>Użytkownik</th><th>Operacja</th><th>Obiekt</th><th>Szczegóły</th></tr></thead>
+<tbody>
+{% for row in rows %}
+<tr>
+<td>{{ row["created_at"] }}</td>
+<td>{{ row["username"] or "—" }}{% if row["role"] %}<br><small>{{ row["role"] }}</small>{% endif %}</td>
+<td>{{ row["action"] }}</td>
+<td>{{ row["entity_type"] }}{% if row["entity_id"] %} #{{ row["entity_id"] }}{% endif %}</td>
+<td>{% if row["details"] %}<details><summary>Pokaż</summary><pre style="white-space:pre-wrap;max-width:420px;overflow-wrap:anywhere">{{ row["details"] }}</pre></details>{% else %}—{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}<p>Brak wpisów spełniających wybrane kryteria.</p>{% endif %}
+</div>
+{% if pages > 1 %}
+<div class="card">
+Strona {{ page }} z {{ pages }}
+{% if page > 1 %}<a href="{{ url_for('admin_audit_log', page=page-1, date_from=date_from, date_to=date_to, username=username, action=action, entity_type=entity_type) }}">← Poprzednia</a>{% endif %}
+{% if page < pages %}<a href="{{ url_for('admin_audit_log', page=page+1, date_from=date_from, date_to=date_to, username=username, action=action, entity_type=entity_type) }}">Następna →</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

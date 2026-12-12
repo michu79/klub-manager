@@ -1,6 +1,7 @@
 from flask import Flask, render_template, request, redirect, url_for, flash, send_from_directory, session, abort
 import sqlite3
 import csv
+import json
 import re
 import os
 import uuid
@@ -16,7 +17,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.16"
+APP_VERSION = "1.3.17"
 
 @app.context_processor
 def inject_app_version():
@@ -74,6 +75,41 @@ def connect():
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     return db
+
+def audit_log(db, action, entity_type, entity_id=None, details=None):
+    """Zapisuje zdarzenie audytowe w bieżącej transakcji."""
+    try:
+        now = datetime.now(ZoneInfo("Europe/Warsaw")).isoformat(
+            timespec="seconds"
+        )
+        details_json = (
+            json.dumps(details, ensure_ascii=False, default=str)
+            if details is not None else None
+        )
+
+        db.execute("""
+            INSERT INTO audit_log (
+                created_at, user_id, username, role,
+                action, entity_type, entity_id,
+                details, ip_address, endpoint
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            now,
+            session.get("user_id"),
+            session.get("username"),
+            session.get("role"),
+            action,
+            entity_type,
+            str(entity_id) if entity_id is not None else None,
+            details_json,
+            request.remote_addr,
+            request.endpoint
+        ))
+    except Exception as e:
+        print("Błąd zapisu dziennika audytowego:", repr(e))
+        raise
+
 
 
 def normalize_import_name(value):
@@ -648,6 +684,99 @@ def init_db():
             except Exception as e:
                 print("Nie udało się przenieść hasła administratora:", repr(e))
 
+
+
+        # Dziennik audytowy – historia operacji administratorów
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                user_id INTEGER,
+                username TEXT,
+                role TEXT,
+                action TEXT NOT NULL,
+                entity_type TEXT NOT NULL,
+                entity_id TEXT,
+                details TEXT,
+                ip_address TEXT,
+                endpoint TEXT
+            )
+        """)
+
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_audit_log_created_at
+            ON audit_log(created_at DESC)
+        """)
+
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_audit_log_entity
+            ON audit_log(entity_type, entity_id)
+        """)
+
+
+
+@app.route("/admin/audit-log")
+def admin_audit_log():
+    if session.get("role") != "admin":
+        abort(403)
+
+    page = max(1, request.args.get("page", 1, type=int))
+    per_page = 50
+    date_from = request.args.get("date_from", "").strip()
+    date_to = request.args.get("date_to", "").strip()
+    username = request.args.get("username", "").strip()
+    action = request.args.get("action", "").strip()
+    entity_type = request.args.get("entity_type", "").strip()
+
+    conditions = []
+    params = []
+
+    for field, value, expression in (
+        ("date_from", date_from, "date(created_at) >= date(?)"),
+        ("date_to", date_to, "date(created_at) <= date(?)"),
+        ("username", username, "username LIKE ?"),
+        ("action", action, "action = ?"),
+        ("entity_type", entity_type, "entity_type = ?"),
+    ):
+        if value:
+            conditions.append(expression)
+            params.append("%" + value + "%" if field == "username" else value)
+
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+
+    with connect() as db:
+        total = db.execute(
+            "SELECT COUNT(*) FROM audit_log" + where, params
+        ).fetchone()[0]
+
+        rows = db.execute(
+            "SELECT * FROM audit_log" + where +
+            " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            params + [per_page, (page - 1) * per_page]
+        ).fetchall()
+
+        actions = db.execute(
+            "SELECT DISTINCT action FROM audit_log ORDER BY action"
+        ).fetchall()
+        entity_types = db.execute(
+            "SELECT DISTINCT entity_type FROM audit_log ORDER BY entity_type"
+        ).fetchall()
+
+    return render_template(
+        "audit_log.html",
+        rows=rows,
+        page=page,
+        total=total,
+        pages=max(1, (total + per_page - 1) // per_page),
+        date_from=date_from,
+        date_to=date_to,
+        username=username,
+        action=action,
+        entity_type=entity_type,
+        actions=[r[0] for r in actions],
+        entity_types=[r[0] for r in entity_types],
+    )
+
 @app.before_request
 def csrf_check():
     if request.method == "POST":
@@ -748,40 +877,59 @@ def login():
                 WHERE u.username = ? AND u.active = 1
             """, (username,)).fetchone()
 
+        authenticated_user = False
+
         if user:
             try:
                 salt, expected = user["password_hash"].split(":", 1)
                 actual = hashlib.pbkdf2_hmac(
                     "sha256", password.encode(), salt.encode(), 300000
                 ).hex()
-
-                if hmac.compare_digest(actual, expected):
-                    if user["role"] == "trainer":
-                        if not user["coach_id"] or user["coach_active"] != 1:
-                            flash(
-                                "Konto trenera nie ma przypisanej aktywnej kartoteki.",
-                                "error"
-                            )
-                            return render_template("login.html")
-
-                    session.clear()
-                    session["authenticated"] = True
-                    session["user_id"] = user["id"]
-                    session["username"] = user["username"]
-                    session["role"] = user["role"]
-
-                    if user["role"] == "trainer":
-                        session["coach_id"] = user["coach_id"]
-
-                    session["_csrf"] = secrets.token_urlsafe(32)
-
-                    if user["role"] == "trainer":
-                        return redirect(url_for("trainer_dashboard"))
-
-                    return redirect(url_for("dashboard"))
-
+                authenticated_user = hmac.compare_digest(actual, expected)
             except Exception:
-                pass
+                authenticated_user = False
+
+        if authenticated_user:
+            if user["role"] == "trainer":
+                if not user["coach_id"] or user["coach_active"] != 1:
+                    with connect() as db:
+                        audit_log(
+                            db, "login_failed", "user", user["id"],
+                            {"username": username, "reason": "inactive_coach"}
+                        )
+                    flash(
+                        "Konto trenera nie ma przypisanej aktywnej kartoteki.",
+                        "error"
+                    )
+                    return render_template("login.html")
+
+            session.clear()
+            session["authenticated"] = True
+            session["user_id"] = user["id"]
+            session["username"] = user["username"]
+            session["role"] = user["role"]
+
+            if user["role"] == "trainer":
+                session["coach_id"] = user["coach_id"]
+
+            session["_csrf"] = secrets.token_urlsafe(32)
+
+            with connect() as db:
+                audit_log(
+                    db, "login_success", "user", user["id"],
+                    {"username": user["username"]}
+                )
+
+            if user["role"] == "trainer":
+                return redirect(url_for("trainer_dashboard"))
+
+            return redirect(url_for("dashboard"))
+
+        with connect() as db:
+            audit_log(
+                db, "login_failed", "user", None,
+                {"username": username}
+            )
 
         flash("Nieprawidłowy login lub hasło.", "error")
 
@@ -790,6 +938,15 @@ def login():
 
 @app.route("/logout", methods=["POST"])
 def logout():
+    with connect() as db:
+        audit_log(
+            db,
+            "logout",
+            "user",
+            session.get("user_id"),
+            {"username": session.get("username")}
+        )
+
     session.clear()
     return redirect(url_for("login"))
 
@@ -2763,7 +2920,7 @@ def family_edit(family_id):
     try:
         with connect() as db:
             family = db.execute(
-                "SELECT id, archived_at FROM families WHERE id=?",
+                "SELECT id, name, third_child_fee, archived_at FROM families WHERE id=?",
                 (family_id,)
             ).fetchone()
 
@@ -2778,11 +2935,26 @@ def family_edit(family_id):
             if duplicate:
                 raise ValueError("Rodzina o takiej nazwie już istnieje.")
 
+            before = {
+                "name": family["name"],
+                "third_child_fee": family["third_child_fee"],
+            }
+            after = {
+                "name": name,
+                "third_child_fee": int(third_fee),
+            }
+
             db.execute("""
                 UPDATE families
                 SET name=?, third_child_fee=?
                 WHERE id=?
             """, (name, int(third_fee), family_id))
+
+            if before != after:
+                audit_log(
+                    db, "family_update", "family", family_id,
+                    {"before": before, "after": after}
+                )
 
         flash("Dane rodziny zostały zaktualizowane.", "success")
     except ValueError as e:
@@ -2798,7 +2970,7 @@ def family_delete(family_id):
     try:
         with connect() as db:
             family = db.execute(
-                "SELECT id, archived_at FROM families WHERE id=?",
+                "SELECT id, name, third_child_fee, archived_at FROM families WHERE id=?",
                 (family_id,)
             ).fetchone()
 
@@ -2826,6 +2998,14 @@ def family_delete(family_id):
                     "Taką rodzinę można zarchiwizować."
                 )
 
+            audit_log(
+                db, "family_delete", "family", family_id,
+                {
+                    "name": family["name"],
+                    "third_child_fee": family["third_child_fee"],
+                }
+            )
+
             db.execute("DELETE FROM families WHERE id=?", (family_id,))
 
         flash("Pusta rodzina została usunięta.", "success")
@@ -2844,7 +3024,7 @@ def family_archive(family_id):
 
         with connect() as db:
             family = db.execute(
-                "SELECT id, archived_at FROM families WHERE id=?",
+                "SELECT id, name, archived_at FROM families WHERE id=?",
                 (family_id,)
             ).fetchone()
 
@@ -2864,11 +3044,22 @@ def family_archive(family_id):
                     "zawodników. Zmiany składu obowiązują od następnego miesiąca."
                 )
 
+            archived_at = datetime.now().isoformat(timespec="seconds")
+
             db.execute("""
                 UPDATE families
                 SET archived_at=?
                 WHERE id=?
-            """, (datetime.now().isoformat(timespec="seconds"), family_id))
+            """, (archived_at, family_id))
+
+            audit_log(
+                db, "family_archive", "family", family_id,
+                {
+                    "name": family["name"],
+                    "archived_at_before": None,
+                    "archived_at_after": archived_at,
+                }
+            )
 
         flash("Rodzina została zarchiwizowana. Jej historia pozostała w bazie.", "success")
     except ValueError as e:
@@ -2884,7 +3075,7 @@ def family_restore(family_id):
     try:
         with connect() as db:
             family = db.execute(
-                "SELECT id, archived_at FROM families WHERE id=?",
+                "SELECT id, name, archived_at FROM families WHERE id=?",
                 (family_id,)
             ).fetchone()
 
@@ -2896,6 +3087,15 @@ def family_restore(family_id):
                 SET archived_at=NULL
                 WHERE id=?
             """, (family_id,))
+
+            audit_log(
+                db, "family_restore", "family", family_id,
+                {
+                    "name": family["name"],
+                    "archived_at_before": family["archived_at"],
+                    "archived_at_after": None,
+                }
+            )
 
         flash("Rodzina została przywrócona.", "success")
     except ValueError as e:
@@ -2933,7 +3133,7 @@ def family_members_save(family_id):
 
         with connect() as db:
             family = db.execute(
-                "SELECT id, archived_at FROM families WHERE id=?",
+                "SELECT id, name, archived_at FROM families WHERE id=?",
                 (family_id,)
             ).fetchone()
 
@@ -3040,6 +3240,22 @@ def family_members_save(family_id):
                     VALUES (?, ?, ?, ?)
                 """, (family_id, player_id, position, valid_from))
 
+            audit_log(
+                db, "family_members_update", "family", family_id,
+                {
+                    "family": family["name"],
+                    "effective_from": valid_from,
+                    "before": [
+                        {"player_id": player_id, "position": position}
+                        for player_id, position in sorted(planned.items())
+                    ],
+                    "after": [
+                        {"player_id": player_id, "position": position}
+                        for player_id, position in sorted(positions.items())
+                    ],
+                }
+            )
+
         flash(
             f"Skład rodziny zapisany. Nowy skład obowiązuje od {valid_from}. "
             "Historia wcześniejszych przypisań została zachowana.",
@@ -3082,17 +3298,41 @@ def family_payment_delete(family_id, payment_id):
     try:
         with connect() as db:
             payment = db.execute("""
-                SELECT id FROM family_payments
+                SELECT * FROM family_payments
                 WHERE id=? AND family_id=?
             """, (payment_id, family_id)).fetchone()
 
             if payment is None:
                 abort(404)
 
+            family = db.execute(
+                "SELECT name FROM families WHERE id=?",
+                (family_id,)
+            ).fetchone()
+
             child_payments = db.execute("""
-                SELECT payment_id FROM family_payment_parts
+                SELECT payment_id, player_id, amount
+                FROM family_payment_parts
                 WHERE family_payment_id=?
             """, (payment_id,)).fetchall()
+
+            audit_log(
+                db, "family_payment_delete", "family_payment", payment_id,
+                {
+                    "family_id": family_id,
+                    "family": family["name"] if family else None,
+                    "amount": payment["amount"],
+                    "payment_date": payment["payment_date"],
+                    "parts": [
+                        {
+                            "payment_id": part["payment_id"],
+                            "player_id": part["player_id"],
+                            "amount": part["amount"],
+                        }
+                        for part in child_payments
+                    ],
+                }
+            )
 
             for child_payment in child_payments:
                 db.execute("""
@@ -3166,12 +3406,18 @@ def family_payment_new(family_id):
         with connect() as db:
             if edit_payment_id is not None:
                 old_payment = db.execute("""
-                    SELECT id FROM family_payments
+                    SELECT * FROM family_payments
                     WHERE id=? AND family_id=?
                 """, (edit_payment_id, family_id)).fetchone()
 
                 if old_payment is None:
                     raise ValueError("Nie znaleziono wpłaty rodzinnej.")
+
+                old_parts = db.execute("""
+                    SELECT player_id, amount
+                    FROM family_payment_parts
+                    WHERE family_payment_id=?
+                """, (edit_payment_id,)).fetchall()
 
                 child_payment_ids = db.execute("""
                     SELECT payment_id FROM family_payment_parts
@@ -3430,6 +3676,49 @@ def family_payment_new(family_id):
             saved_total = sum(allocations_by_player.values())
             if saved_total != amount:
                 raise ValueError("Błąd kontroli sumy wpłaty rodzinnej.")
+
+            new_parts = [
+                {"player_id": player_id, "amount": child_amount}
+                for player_id, child_amount in allocations_by_player.items()
+            ]
+
+            if edit_payment_id is not None:
+                audit_log(
+                    db, "family_payment_update", "family_payment",
+                    family_payment_id,
+                    {
+                        "family_id": family_id,
+                        "family": family["name"],
+                        "before": {
+                            "amount": old_payment["amount"],
+                            "payment_date": old_payment["payment_date"],
+                            "parts": [
+                                {
+                                    "player_id": part["player_id"],
+                                    "amount": part["amount"],
+                                }
+                                for part in old_parts
+                            ],
+                        },
+                        "after": {
+                            "amount": amount,
+                            "payment_date": payment_date,
+                            "parts": new_parts,
+                        },
+                    }
+                )
+            else:
+                audit_log(
+                    db, "family_payment_create", "family_payment",
+                    family_payment_id,
+                    {
+                        "family_id": family_id,
+                        "family": family["name"],
+                        "amount": amount,
+                        "payment_date": payment_date,
+                        "parts": new_parts,
+                    }
+                )
 
         if edit_payment_id is not None:
             flash(
@@ -4007,8 +4296,20 @@ def player_import():
 
                         if player:
                             player_id = player["id"]
+                            old_group_row = db.execute(
+                                "SELECT group_name FROM player_groups "
+                                "WHERE player_id = ?",
+                                (player_id,)
+                            ).fetchone()
+                            old_group = (
+                                old_group_row["group_name"]
+                                if old_group_row else player.get("group_name")
+                            )
+                            personal_data_updated = (
+                                resolution["matched_by"] == "personal_data"
+                            )
 
-                            if resolution["matched_by"] == "personal_data":
+                            if personal_data_updated:
                                 db.execute(
                                     "UPDATE players SET "
                                     "pzpn_number = ?, "
@@ -4041,6 +4342,24 @@ def player_import():
                                 "VALUES (?, ?)",
                                 (player_id, selected_group)
                             )
+
+                            audit_log(
+                                db,
+                                "pzpn_import_update",
+                                "player",
+                                player_id,
+                                {
+                                    "player": (
+                                        f'{player["first_name"]} '
+                                        f'{player["last_name"]}'
+                                    ),
+                                    "matched_by": resolution["matched_by"],
+                                    "personal_data_updated": personal_data_updated,
+                                    "group_before": old_group,
+                                    "group_after": selected_group,
+                                }
+                            )
+
                             assigned_existing_count += 1
                             continue
 
@@ -4064,6 +4383,18 @@ def player_import():
                             "INSERT INTO player_groups "
                             "(player_id, group_name) VALUES (?, ?)",
                             (cursor.lastrowid, selected_group)
+                        )
+                        audit_log(
+                            db,
+                            "pzpn_import_add",
+                            "player",
+                            cursor.lastrowid,
+                            {
+                                "player": (
+                                    f'{row["first_name"]} {row["last_name"]}'
+                                ),
+                                "group_after": selected_group,
+                            }
                         )
                         added_count += 1
 
@@ -4145,6 +4476,19 @@ def player_new():
                         "INSERT INTO player_groups (player_id, group_name) VALUES (?, ?)",
                         (cursor.lastrowid, group_name)
                     )
+
+                audit_log(
+                    db,
+                    "player_create",
+                    "player",
+                    cursor.lastrowid,
+                    {
+                        "player": f"{first} {last}",
+                        "group_after": group_name or None,
+                        "monthly_fee": fee,
+                        "fee_exempt": bool(fee_exempt),
+                    }
+                )
 
             flash("Zawodnik został dodany.", "success")
             return redirect(url_for("players"))
@@ -4430,6 +4774,19 @@ def payment_new(player_id):
                         """, (payment_id, charge["id"], allocated))
                         remaining -= allocated
 
+                audit_log(
+                    db,
+                    "payment_create",
+                    "payment",
+                    payment_id,
+                    {
+                        "player_id": player_id,
+                        "player": f'{player["first_name"]} {player["last_name"]}',
+                        "amount": amount,
+                        "payment_date": payment_date,
+                    }
+                )
+
             flash("Wpłata została zapisana i przypisana do najstarszych nierozliczonych miesięcy.", "success")
             return redirect(url_for("player_detail", player_id=player_id))
 
@@ -4592,6 +4949,25 @@ def payment_edit(player_id, payment_id):
                 if remaining:
                     raise ValueError("Kwota jest większa niż dostępne składki. Zmniejsz wpłatę.")
 
+                audit_log(
+                    db,
+                    "payment_update",
+                    "payment",
+                    payment_id,
+                    {
+                        "player_id": player_id,
+                        "player": f'{player["first_name"]} {player["last_name"]}',
+                        "before": {
+                            "amount": payment["amount"],
+                            "payment_date": payment["payment_date"],
+                        },
+                        "after": {
+                            "amount": amount,
+                            "payment_date": payment_date,
+                        },
+                    }
+                )
+
             flash("Wpłata została poprawiona i ponownie rozliczona.", "success")
             return redirect(url_for("player_detail", player_id=player_id))
 
@@ -4612,7 +4988,7 @@ def payment_delete(player_id, payment_id):
 
     with connect() as db:
         payment = db.execute("""
-            SELECT id FROM payments
+            SELECT id, amount, payment_date FROM payments
             WHERE id=? AND player_id=?
         """, (payment_id, player_id)).fetchone()
 
@@ -4627,6 +5003,19 @@ def payment_delete(player_id, payment_id):
         if family_part:
             flash("Wpłatę rodzinną można usunąć wyłącznie w zakładce Rodziny.", "error")
             return redirect(url_for("player_detail", player_id=player_id))
+
+        audit_log(
+            db,
+            "payment_delete",
+            "payment",
+            payment_id,
+            {
+                "player_id": player_id,
+                "player": f'{player["first_name"]} {player["last_name"]}',
+                "amount": payment["amount"],
+                "payment_date": payment["payment_date"],
+            }
+        )
 
         db.execute("""
             DELETE FROM payment_allocations WHERE payment_id=?
@@ -4674,6 +5063,34 @@ def player_edit(player_id):
             with connect() as db:
                 group_name = request.form.get("group_name", "").strip()
 
+                old_group_row = db.execute(
+                    "SELECT group_name FROM player_groups WHERE player_id = ?",
+                    (player_id,)
+                ).fetchone()
+                old_group = (
+                    old_group_row["group_name"]
+                    if old_group_row else player["group_name"]
+                )
+
+                before = {
+                    "first_name": player["first_name"],
+                    "last_name": player["last_name"],
+                    "group": old_group,
+                    "monthly_fee": player["monthly_fee"],
+                    "fee_exempt": player["fee_exempt"],
+                    "fee_exempt_type": player["fee_exempt_type"],
+                    "fee_exempt_until": player["fee_exempt_until"],
+                }
+                after = {
+                    "first_name": first,
+                    "last_name": last,
+                    "group": group_name or None,
+                    "monthly_fee": fee,
+                    "fee_exempt": fee_exempt,
+                    "fee_exempt_type": fee_exempt_type,
+                    "fee_exempt_until": fee_exempt_until,
+                }
+
                 db.execute("""
                     UPDATE players SET
                     first_name=?,last_name=?,birth_date=?,pzpn_number=?,
@@ -4702,6 +5119,15 @@ def player_edit(player_id):
                     db.execute(
                         "INSERT INTO player_groups (player_id, group_name) VALUES (?, ?)",
                         (player_id, group_name)
+                    )
+
+                if before != after:
+                    audit_log(
+                        db,
+                        "player_update",
+                        "player",
+                        player_id,
+                        {"before": before, "after": after}
                     )
 
             flash("Dane zawodnika zostały zapisane.", "success")
@@ -4743,6 +5169,21 @@ def contract_upload(player_id):
                     UPDATE players SET contract_signed=? WHERE id=?
                 """, (1 if signed else 0, player_id))
 
+            audit_log(
+                db,
+                "contract_change",
+                "player_contract",
+                player_id,
+                {
+                    "player": f'{player["first_name"]} {player["last_name"]}',
+                    "file_added_or_replaced": bool(new_file),
+                    "signed_before": bool(player["contract_signed"]),
+                    "signed_after": bool(signed),
+                    "document_before": bool(player["contract_file"]),
+                    "document_after": bool(new_file or player["contract_file"]),
+                }
+            )
+
         if new_file and player["contract_file"]:
             old_path = os.path.join(CONTRACTS, os.path.basename(player["contract_file"]))
             if os.path.isfile(old_path):
@@ -4783,9 +5224,21 @@ def contract_download(player_id):
 
 @app.route("/players/<int:player_id>/deactivate", methods=["POST"])
 def player_deactivate(player_id):
-    get_player(player_id)
+    player = get_player(player_id)
     with connect() as db:
         db.execute("UPDATE players SET active=0 WHERE id=?", (player_id,))
+        if player["active"]:
+            audit_log(
+                db,
+                "player_deactivate",
+                "player",
+                player_id,
+                {
+                    "player": f'{player["first_name"]} {player["last_name"]}',
+                    "active_before": player["active"],
+                    "active_after": 0,
+                }
+            )
     flash("Zawodnik został przeniesiony do nieaktywnych.", "success")
     return redirect(url_for("players"))
 
