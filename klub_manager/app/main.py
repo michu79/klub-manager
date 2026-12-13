@@ -195,7 +195,7 @@ def sms_gateway_request(method, path, payload=None):
     )
 
     try:
-        with urllib.request.urlopen(request_obj, timeout=10) as response:
+        with urllib.request.urlopen(request_obj, timeout=20) as response:
             body = response.read().decode("utf-8", errors="replace")
             if not body.strip():
                 return None
