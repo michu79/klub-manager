@@ -1,5 +1,10 @@
 # Changelog
 
+## Wersja 1.3.22 - 2026-12-13
+
+- Zmieniono pole grupy treningowej w formularzu zawodnika na listę rozwijaną.
+- Udostępniono wszystkie skonfigurowane grupy, w tym Skrzat i Siatkówka.
+
 ## Wersja 1.3.21 - 2026-12-13
 
 - Zwiększono timeout odpowiedzi bramki Gammu Gateway przy wysyłaniu SMS z 10 do 20 sekund.

@@ -27,7 +27,15 @@
 </div>
 <div>
 <label>Grupa treningowa</label>
-<input name="group_name" placeholder="Np. U10" value="{{ player.group_name if player else '' }}">
+<select name="group_name">
+<option value="">— Bez grupy —</option>
+{% if player and player.group_name and player.group_name not in age_group_ranges|map(attribute='group_name')|list %}
+<option value="{{ player.group_name }}" selected>{{ player.group_name }}</option>
+{% endif %}
+{% for group in age_group_ranges %}
+<option value="{{ group.group_name }}" {% if player and player.group_name == group.group_name %}selected{% endif %}>{{ group.group_name }}</option>
+{% endfor %}
+</select>
 <p id="age-group-suggestion" class="muted" aria-live="polite"></p>
 </div>
 <div>
@@ -129,7 +137,7 @@ Zwolniony z opłaty miesięcznej
     }
 
     birthDate.addEventListener('input', updateSuggestion);
-    groupInput.addEventListener('input', updateSuggestion);
+    groupInput.addEventListener('change', updateSuggestion);
     updateSuggestion();
 })();
 </script>

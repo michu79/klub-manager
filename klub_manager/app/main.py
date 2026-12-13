@@ -5307,9 +5307,8 @@ def player_import():
 def get_age_group_ranges():
     with connect() as db:
         rows = db.execute("""
-            SELECT group_name, year_from, year_to
+            SELECT group_name, sport, year_from, year_to
             FROM age_group_ranges
-            WHERE sport = 'football'
             ORDER BY sort_order, id
         """).fetchall()
         return [dict(row) for row in rows]
