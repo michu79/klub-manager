@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Podgląd wysyłki SMS</h2>
+
+<div class="card">
+<h3>Treść wiadomości</h3>
+<div style="white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid #888;border-radius:8px">{{ message }}</div>
+
+<h3>Odbiorcy: {{ recipients|length }}</h3>
+<p>
+{% if mode == "group" %}
+Grupa: <strong>{{ group_name }}</strong>
+{% else %}
+Wybrani zawodnicy i ich rodzice
+{% endif %}
+</p>
+
+<div style="overflow-x:auto">
+<table>
+<thead>
+<tr>
+<th>Numer telefonu</th>
+<th>Zawodnicy</th>
+<th>Grupy</th>
+</tr>
+</thead>
+<tbody>
+{% for recipient in recipients %}
+<tr>
+<td>{{ recipient["phone"] }}</td>
+<td>{{ recipient["player_names"]|join(", ") }}</td>
+<td>{{ recipient["groups"]|join(", ") or "—" }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+
+<p><strong>Uwaga:</strong> po potwierdzeniu wiadomość zostanie wysłana do wszystkich powyższych numerów. Tej operacji nie można cofnąć.</p>
+
+<form method="post" action="{{ url_for('sms_send_confirm') }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<input type="hidden" name="confirmation_id" value="{{ confirmation_id }}">
+<button type="submit">Potwierdź i wyślij SMS</button>
+<a href="{{ url_for('sms_send') }}">Anuluj</a>
+</form>
+</div>
+{% endblock %}

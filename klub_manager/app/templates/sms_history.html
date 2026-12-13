@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Wiadomości SMS</h2>
+
+<div class="card">
+<form method="get">
+<div class="form-grid">
+<label>Od daty
+<input type="date" name="date_from" value="{{ date_from }}">
+</label>
+<label>Do daty
+<input type="date" name="date_to" value="{{ date_to }}">
+</label>
+<label>Numer telefonu
+<input type="text" name="phone" value="{{ phone }}" placeholder="+48600700800">
+</label>
+<label>Status
+<select name="status">
+<option value="">Wszystkie</option>
+{% for item in ["pending", "sent", "failed", "received", "retried", "retrying"] %}
+<option value="{{ item }}" {% if status == item %}selected{% endif %}>
+{% if item == "pending" %}Oczekuje{% elif item == "sent" %}Wysłano{% elif item == "failed" %}Błąd{% elif item == "received" %}Odebrano{% elif item == "retried" %}Ponowiono{% else %}Ponawianie{% endif %}
+</option>
+{% endfor %}
+</select>
+</label>
+<label>Kierunek
+<select name="direction">
+<option value="">Wszystkie</option>
+<option value="outgoing" {% if direction == "outgoing" %}selected{% endif %}>Wychodzące</option>
+<option value="incoming" {% if direction == "incoming" %}selected{% endif %}>Przychodzące</option>
+</select>
+</label>
+</div>
+<button type="submit">Filtruj</button>
+<a href="{{ url_for('sms_history') }}">Wyczyść filtry</a>
+</form>
+</div>
+
+<p>Łącznie wiadomości: <strong>{{ total }}</strong></p>
+
+<div class="card">
+{% if rows %}
+<div style="overflow-x:auto">
+<table>
+<thead>
+<tr>
+<th>Data i godzina</th>
+<th>Kierunek</th>
+<th>Numer</th>
+<th>Treść wiadomości</th>
+<th>Status</th>
+<th>Źródło</th>
+<th>Błąd</th>
+<th>Akcje</th>
+</tr>
+</thead>
+<tbody>
+{% for row in rows %}
+<tr>
+<td>{{ row["created_at"] }}</td>
+<td>
+{% if row["direction"] == "outgoing" %}Wychodzący
+{% elif row["direction"] == "incoming" %}Przychodzący
+{% else %}{{ row["direction"] }}{% endif %}
+</td>
+<td>{{ row["phone"] }}</td>
+<td style="min-width:220px;max-width:420px;white-space:pre-wrap;overflow-wrap:anywhere">{{ row["message"] }}</td>
+<td>
+{% if row["status"] == "sent" %}Wysłano
+{% elif row["status"] == "pending" %}Oczekuje
+{% elif row["status"] == "failed" %}Błąd
+{% elif row["status"] == "received" %}Odebrano
+{% elif row["status"] == "retried" %}Ponowiono
+{% elif row["status"] == "retrying" %}Ponawianie
+{% else %}{{ row["status"] }}{% endif %}
+</td>
+<td>{{ row["source"] or "—" }}</td>
+<td style="max-width:260px;white-space:pre-wrap;overflow-wrap:anywhere">{{ row["error"] or "—" }}</td>
+<td>
+{% if row["direction"] == "outgoing" and row["status"] == "failed" %}
+<form method="post" action="{{ url_for('sms_retry', message_id=row['id']) }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+<button type="submit" class="secondary">Ponów wysyłkę</button>
+</form>
+{% else %}—{% endif %}
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p>Brak wiadomości spełniających wybrane kryteria.</p>
+{% endif %}
+</div>
+
+{% if pages > 1 %}
+<div class="card">
+Strona {{ page }} z {{ pages }}
+{% if page > 1 %}
+<a href="{{ url_for('sms_history', page=page-1, date_from=date_from, date_to=date_to, phone=phone, status=status, direction=direction) }}">← Poprzednia</a>
+{% endif %}
+{% if page < pages %}
+<a href="{{ url_for('sms_history', page=page+1, date_from=date_from, date_to=date_to, phone=phone, status=status, direction=direction) }}">Następna →</a>
+{% endif %}
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>Wyślij wiadomość SMS</h2>
+
+<div class="card">
+<form method="post" action="{{ url_for('sms_send') }}">
+<input type="hidden" name="_csrf" value="{{ csrf_token }}">
+
+<h3>Wybór odbiorców</h3>
+
+<label style="display:flex;align-items:center;gap:8px;margin:12px 0">
+<input type="radio" name="recipient_mode" value="group" checked style="width:auto">
+Cała grupa treningowa
+</label>
+
+<label for="sms_group">Grupa</label>
+<select id="sms_group" name="group_name">
+<option value="">Wybierz grupę</option>
+{% for group in groups %}
+<option value="{{ group }}">{{ group }}</option>
+{% endfor %}
+</select>
+
+<hr>
+
+<label style="display:flex;align-items:center;gap:8px;margin:12px 0">
+<input type="radio" name="recipient_mode" value="players" style="width:auto">
+Wybrani zawodnicy / rodzice
+</label>
+
+<div style="max-height:360px;overflow-y:auto;border:1px solid #888;border-radius:8px;padding:10px">
+{% for player in players %}
+<label style="display:flex;align-items:center;gap:8px;margin:8px 0">
+<input type="checkbox" name="player_ids" value="{{ player['id'] }}" style="width:auto">
+<span>
+<strong>{{ player["first_name"] }} {{ player["last_name"] }}</strong>
+<small> — {{ player["group_name"] or "Bez grupy" }} · {{ player["phone"] }}</small>
+</span>
+</label>
+{% else %}
+<p>Brak aktywnych zawodników z włączonymi powiadomieniami i wpisanym telefonem.</p>
+{% endfor %}
+</div>
+
+<hr>
+
+<label for="sms_message">Treść wiadomości</label>
+<textarea id="sms_message" name="message" rows="5" maxlength="1000"
+placeholder="Wpisz treść wiadomości SMS..." required></textarea>
+
+<p><small>Numery zostaną znormalizowane i zduplikowane numery otrzymają tylko jedną wiadomość.</small></p>
+
+<button type="submit">Przygotuj podgląd wysyłki</button>
+<a href="{{ url_for('sms_history') }}">Historia SMS</a>
+</form>
+</div>
+{% endblock %}

@@ -1,5 +1,16 @@
 # Changelog
 
+## Wersja 1.3.20 - 2026-12-13
+
+- Dodano moduł SMS dostępny wyłącznie dla administratora, zintegrowany z bramką Gammu Gateway.
+- Dodano wysyłanie wiadomości SMS do wybranych rodziców, wielu odbiorców oraz całych grup.
+- Dodano podgląd odbiorców i potwierdzenie przed wysłaniem wiadomości.
+- Dodano historię wysłanych i odebranych SMS, filtrowanie oraz ponawianie nieudanych wysyłek.
+- Dodano synchronizację odebranych wiadomości SMS z bramki.
+- Dodano indywidualne ustawienie zgody na powiadomienia SMS dla rodzica przy każdym zawodniku.
+- Dodano konfigurowalne automatyczne przypomnienia o nieopłaconej składce za bieżący miesiąc, z ograniczeniem do jednej automatycznej wysyłki na numer w miesiącu.
+- Dodano ustawienia modułu SMS i przypomnień w panelu administratora; integracja SMS jest domyślnie wyłączona.
+
 ## Wersja 1.3.19 - 2026-12-12
 
 - Uporządkowano menu główne w sekcje: Klub, Finanse, Organizacja i Administracja.

@@ -37,6 +37,11 @@
 <div>
 <label>Telefon rodzica</label>
 <input name="phone" type="tel" value="{{ player.phone if player else '' }}">
+<label style="display:flex;align-items:center;gap:8px;margin:10px 0">
+<input type="checkbox" name="sms_notifications" value="1" style="width:auto"
+{% if not player or player.sms_notifications|default(1)|int == 1 %}checked{% endif %}>
+Powiadomienia SMS dla rodzica
+</label>
 </div>
 <div>
 <label>E-mail rodzica</label>

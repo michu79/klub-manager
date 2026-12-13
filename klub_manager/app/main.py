@@ -9,6 +9,9 @@ import uuid
 import secrets
 import hmac
 import hashlib
+import base64
+import urllib.request
+import urllib.error
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -18,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.19"
+APP_VERSION = "1.3.20"
 
 @app.context_processor
 def inject_app_version():
@@ -47,6 +50,450 @@ def build_month_options(current_month):
     return options
 
 DATA = "/data"
+OPTIONS_FILE = os.path.join(DATA, "options.json")
+
+def load_addon_options():
+    try:
+        with open(OPTIONS_FILE, encoding="utf-8") as f:
+            options = json.load(f)
+        return options if isinstance(options, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+ADDON_OPTIONS = load_addon_options()
+SMS_ENABLED = bool(ADDON_OPTIONS.get("sms_enabled", False))
+SMS_API_URL = str(ADDON_OPTIONS.get("sms_api_url", "http://10.0.102.39:5000")).rstrip("/")
+SMS_API_USERNAME = str(ADDON_OPTIONS.get("sms_api_username", ""))
+SMS_API_PASSWORD = str(ADDON_OPTIONS.get("sms_api_password", ""))
+
+
+def normalize_sms_phone(value):
+    """Normalizuje polski numer telefonu do formatu +48XXXXXXXXX."""
+    if not value:
+        return None
+
+    digits = re.sub(r"\D", "", str(value))
+
+    if digits.startswith("0048"):
+        digits = digits[4:]
+    elif digits.startswith("48") and len(digits) == 11:
+        digits = digits[2:]
+
+    if len(digits) != 9:
+        return None
+
+    return "+48" + digits
+
+
+def normalize_incoming_sms_phone(value):
+    """Normalizuje numer zagraniczny do formatu międzynarodowego E.164."""
+    if not value:
+        return None
+
+    raw = str(value).strip()
+    if raw.startswith("00"):
+        raw = "+" + raw[2:]
+
+    digits = re.sub(r"\D", "", raw)
+
+    if not raw.startswith("+") or not 8 <= len(digits) <= 15:
+        return None
+
+    if digits.startswith("0"):
+        return None
+
+    return "+" + digits
+
+
+def get_sms_recipients(group_name=None, player_ids=None):
+    """Zwraca aktywnych odbiorców SMS, bez duplikatów numerów."""
+    recipients = {}
+    explicit_player_selection = player_ids is not None
+    player_ids = list(dict.fromkeys(
+        int(value) for value in (player_ids or []) if str(value).isdigit()
+    ))
+
+    if explicit_player_selection and not player_ids:
+        return []
+
+    query = """
+        SELECT id, first_name, last_name, group_name, phone
+        FROM players
+        WHERE active = 1
+          AND sms_notifications = 1
+          AND phone IS NOT NULL
+          AND TRIM(phone) <> ''
+    """
+    params = []
+
+    if group_name:
+        query += " AND group_name = ?"
+        params.append(group_name)
+
+    if explicit_player_selection:
+        query += " AND id IN (" + ",".join("?" for _ in player_ids) + ")"
+        params.extend(player_ids)
+
+    query += " ORDER BY last_name, first_name"
+
+    with connect() as db:
+        rows = db.execute(query, params).fetchall()
+
+    for row in rows:
+
+        phone = normalize_sms_phone(row["phone"])
+        if not phone:
+            continue
+
+        if phone not in recipients:
+            recipients[phone] = {
+                "phone": phone,
+                "player_ids": [],
+                "player_names": [],
+                "groups": [],
+            }
+
+        recipient = recipients[phone]
+        recipient["player_ids"].append(row["id"])
+        recipient["player_names"].append(
+            f'{row["first_name"]} {row["last_name"]}'
+        )
+
+        if row["group_name"] and row["group_name"] not in recipient["groups"]:
+            recipient["groups"].append(row["group_name"])
+
+    return list(recipients.values())
+
+
+def sms_gateway_request(method, path, payload=None):
+    """Wykonuje uwierzytelnione żądanie do Gammu SMS Gateway."""
+    if not SMS_ENABLED:
+        raise RuntimeError("Moduł SMS jest wyłączony.")
+
+    if not SMS_API_USERNAME or not SMS_API_PASSWORD:
+        raise RuntimeError("Brak loginu lub hasła do bramki SMS.")
+
+    url = SMS_API_URL + "/" + path.lstrip("/")
+    credentials = f"{SMS_API_USERNAME}:{SMS_API_PASSWORD}".encode("utf-8")
+    authorization = base64.b64encode(credentials).decode("ascii")
+
+    data = None
+    headers = {
+        "Authorization": "Basic " + authorization,
+        "Accept": "application/json",
+    }
+
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    request_obj = urllib.request.Request(
+        url,
+        data=data,
+        headers=headers,
+        method=method.upper(),
+    )
+
+    try:
+        with urllib.request.urlopen(request_obj, timeout=10) as response:
+            body = response.read().decode("utf-8", errors="replace")
+            if not body.strip():
+                return None
+            return json.loads(body)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(
+            f"Bramka SMS zwróciła błąd HTTP {e.code}."
+        ) from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(
+            "Nie można połączyć się z bramką SMS."
+        ) from None
+    except json.JSONDecodeError:
+        raise RuntimeError("Bramka SMS zwróciła nieprawidłową odpowiedź.") from None
+
+def send_sms_message(phone, message, source="manual"):
+    """Wysyła pojedynczy SMS i zapisuje wynik w historii."""
+    normalized_phone = normalize_sms_phone(phone)
+    message = str(message or "").strip()
+
+    if not normalized_phone:
+        raise ValueError("Nieprawidłowy numer telefonu.")
+    if not message:
+        raise ValueError("Treść SMS nie może być pusta.")
+
+    now = datetime.now(ZoneInfo("Europe/Warsaw")).isoformat(
+        timespec="seconds"
+    )
+
+    with connect() as db:
+        cursor = db.execute("""
+            INSERT INTO sms_messages
+            (direction, phone, message, status, source, created_at)
+            VALUES ('outgoing', ?, ?, 'pending', ?, ?)
+        """, (normalized_phone, message, source, now))
+        message_id = cursor.lastrowid
+
+    try:
+        response = sms_gateway_request(
+            "POST",
+            "/sms",
+            {
+                "number": normalized_phone,
+                "text": message,
+                "unicode": any(ord(char) > 127 for char in message),
+                "flash": False,
+            },
+        )
+
+        if not isinstance(response, dict) or response.get("status") != 200:
+            gateway_message = (
+                response.get("message", "Nieznany błąd bramki.")
+                if isinstance(response, dict)
+                else "Nieprawidłowa odpowiedź bramki."
+            )
+            raise RuntimeError(str(gateway_message)[:500])
+
+        sent_at = datetime.now(ZoneInfo("Europe/Warsaw")).isoformat(
+            timespec="seconds"
+        )
+
+        with connect() as db:
+            db.execute("""
+                UPDATE sms_messages
+                SET status = 'sent', sent_at = ?
+                WHERE id = ?
+            """, (sent_at, message_id))
+
+        return {
+            "id": message_id,
+            "status": "sent",
+            "gateway_response": response,
+        }
+
+    except Exception as exc:
+        error_message = str(exc)[:500]
+
+        with connect() as db:
+            db.execute("""
+                UPDATE sms_messages
+                SET status = 'failed', error = ?
+                WHERE id = ?
+            """, (error_message, message_id))
+
+        raise
+
+
+
+
+def process_monthly_sms_reminders(now=None):
+    """Wysyła najwyżej jedno automatyczne przypomnienie na numer i miesiąc."""
+    if not SMS_ENABLED:
+        return 0
+
+    now = now or datetime.now(ZoneInfo("Europe/Warsaw"))
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=ZoneInfo("Europe/Warsaw"))
+    now = now.astimezone(ZoneInfo("Europe/Warsaw"))
+
+    month = now.strftime("%Y-%m")
+    if month < "2027-01":
+        return 0
+
+    with connect() as db:
+        settings = db.execute("""
+            SELECT reminders_enabled, payment_day, reminder_day
+            FROM sms_settings WHERE id=1
+        """).fetchone()
+
+        if not settings or not settings["reminders_enabled"]:
+            return 0
+
+        payment_day = int(settings["payment_day"])
+        reminder_day = int(settings["reminder_day"])
+
+        # Dostosowanie dni 29–31 do długości bieżącego miesiąca.
+        next_month = (
+            datetime(now.year + (now.month == 12),
+                     1 if now.month == 12 else now.month + 1, 1)
+        )
+        last_day = (next_month - timedelta(days=1)).day
+        effective_payment_day = min(payment_day, last_day)
+        effective_reminder_day = min(reminder_day, last_day)
+
+        if effective_reminder_day <= effective_payment_day:
+            return 0
+        if now.day < effective_reminder_day or now.hour < 9:
+            return 0
+
+        eligible = db.execute("""
+            SELECT id
+            FROM players
+            WHERE active=1
+              AND monthly_fee>0
+              AND (created_at IS NULL OR substr(created_at, 1, 7)<=?)
+        """, (month,)).fetchall()
+
+        for player in eligible:
+            ensure_monthly_charge(db, player["id"], month)
+
+        rows = db.execute("""
+            SELECT p.id, p.first_name, p.last_name, p.phone,
+                   mc.amount AS required,
+                   COALESCE(SUM(pa.amount), 0) AS paid
+            FROM players p
+            JOIN monthly_charges mc
+              ON mc.player_id=p.id AND mc.month=?
+            LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
+            WHERE p.active=1
+              AND p.sms_notifications=1
+              AND p.monthly_fee>0
+              AND p.phone IS NOT NULL
+              AND TRIM(p.phone)<>''
+              AND mc.month>='2027-01'
+              AND (p.created_at IS NULL OR substr(p.created_at, 1, 7)<=?)
+              AND (
+                  p.fee_exempt=0
+                  OR (
+                      COALESCE(p.fee_exempt_type, 'permanent')<>'permanent'
+                      AND p.fee_exempt_until IS NOT NULL
+                      AND mc.month > p.fee_exempt_until
+                  )
+              )
+            GROUP BY p.id, mc.id
+            HAVING mc.amount > COALESCE(SUM(pa.amount), 0)
+            ORDER BY p.last_name, p.first_name
+        """, (month, month)).fetchall()
+
+        recipients = {}
+        for row in rows:
+            phone = normalize_sms_phone(row["phone"])
+            if not phone:
+                continue
+            recipients.setdefault(phone, []).append(
+                f'{row["first_name"]} {row["last_name"]}'
+            )
+
+    month_names = (
+        "styczeń", "luty", "marzec", "kwiecień",
+        "maj", "czerwiec", "lipiec", "sierpień",
+        "wrzesień", "październik", "listopad", "grudzień"
+    )
+    message = (
+        f"LUKS Orzeł Lipno: Przypominamy o nieopłaconej "
+        f"składce za {month_names[now.month - 1]}. "
+        "Prosimy o uregulowanie należności. "
+        "W razie dokonania wpłaty prosimy zignorować wiadomość. Dziękujemy!"
+    )
+
+    sent = 0
+    for phone in recipients:
+        created_at = now.isoformat(timespec="seconds")
+
+        # Rezerwacja numeru przed wysyłką chroni przed duplikatami po restarcie.
+        with connect() as db:
+            cursor = db.execute("""
+                INSERT OR IGNORE INTO sms_monthly_reminders
+                    (month, phone, status, created_at, updated_at)
+                VALUES (?, ?, 'pending', ?, ?)
+            """, (month, phone, created_at, created_at))
+
+            if cursor.rowcount != 1:
+                continue
+
+        try:
+            result = send_sms_message(
+                phone, message, source="monthly_reminder"
+            )
+            with connect() as db:
+                db.execute("""
+                    UPDATE sms_monthly_reminders
+                    SET status='sent', sms_message_id=?,
+                        updated_at=?, error=NULL
+                    WHERE month=? AND phone=?
+                """, (result["id"], datetime.now(
+                    ZoneInfo("Europe/Warsaw")
+                ).isoformat(timespec="seconds"), month, phone))
+            sent += 1
+
+        except Exception as exc:
+            with connect() as db:
+                db.execute("""
+                    UPDATE sms_monthly_reminders
+                    SET status='failed', error=?, updated_at=?
+                    WHERE month=? AND phone=?
+                """, (str(exc)[:500], datetime.now(
+                    ZoneInfo("Europe/Warsaw")
+                ).isoformat(timespec="seconds"), month, phone))
+            print("BŁĄD PRZYPOMNIENIA SMS:", phone, repr(exc))
+
+    return sent
+
+
+def sync_incoming_sms():
+    """Pobiera wyłącznie odebrane SMS-y i zapisuje je bez duplikatów."""
+    messages = sms_gateway_request("GET", "/sms")
+
+    if messages is None:
+        return 0
+    if not isinstance(messages, list):
+        raise RuntimeError("Nieprawidłowa lista SMS zwrócona przez bramkę.")
+
+    imported = 0
+
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+
+        gateway_state = str(item.get("State") or "").strip().lower()
+
+        # Pomijamy wiadomości wysłane i nieznane statusy.
+        if gateway_state not in ("unread", "read"):
+            continue
+
+        phone = normalize_incoming_sms_phone(item.get("Number"))
+        message = str(item.get("Text") or "").strip()
+        gateway_date = str(item.get("Date") or "").strip()
+
+        if not phone or not message or not gateway_date:
+            continue
+
+        try:
+            parsed_date = datetime.fromisoformat(gateway_date)
+            if parsed_date.tzinfo is None:
+                parsed_date = parsed_date.replace(
+                    tzinfo=ZoneInfo("Europe/Warsaw")
+                )
+            created_at = parsed_date.astimezone(
+                ZoneInfo("Europe/Warsaw")
+            ).isoformat(timespec="seconds")
+        except ValueError:
+            continue
+
+        # Status pomijamy w odcisku, aby Read i UnRead oznaczały ten sam SMS.
+        fingerprint_data = json.dumps(
+            [gateway_date, phone, message],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        gateway_id = "incoming:" + hashlib.sha256(
+            fingerprint_data.encode("utf-8")
+        ).hexdigest()
+
+        with connect() as db:
+            cursor = db.execute("""
+                INSERT OR IGNORE INTO sms_messages
+                (direction, phone, message, status, gateway_id,
+                 source, created_at, sent_at)
+                VALUES ('incoming', ?, ?, 'received', ?,
+                        'gammu_gateway', ?, ?)
+            """, (
+                phone, message, gateway_id, created_at, created_at
+            ))
+            imported += cursor.rowcount
+
+    return imported
+
+
 DB = os.environ.get("KLUB_MANAGER_DB", os.path.join(DATA, "klub_manager.db"))
 PHOTOS = os.path.join(DATA, "photos")
 CONTRACTS = os.path.join(DATA, "contracts")
@@ -242,7 +689,8 @@ def init_db():
             "contract_file": "TEXT",
             "contract_filename": "TEXT",
             "pzpn_number": "TEXT",
-            "pzpn_registration_date": "TEXT"
+            "pzpn_registration_date": "TEXT",
+            "sms_notifications": "INTEGER NOT NULL DEFAULT 1"
         }
         for name, definition in migrations.items():
             if name not in columns:
@@ -750,6 +1198,360 @@ def init_db():
             ON audit_log(entity_type, entity_id)
         """)
 
+        # Historia wiadomości SMS – niezależna od dziennika audytowego.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS sms_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                direction TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                message TEXT NOT NULL,
+                status TEXT NOT NULL,
+                gateway_id TEXT,
+                source TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                sent_at TEXT
+            )
+        """)
+
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS idx_sms_messages_created
+            ON sms_messages(created_at DESC)
+        """)
+
+        db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_sms_messages_gateway_id
+            ON sms_messages(gateway_id)
+            WHERE gateway_id IS NOT NULL
+        """)
+
+        # Jeden automatyczny SMS na numer w danym miesiącu.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS sms_monthly_reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                month TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                status TEXT NOT NULL,
+                sms_message_id INTEGER,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(month, phone),
+                FOREIGN KEY(sms_message_id) REFERENCES sms_messages(id)
+            )
+        """)
+
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS sms_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                reminders_enabled INTEGER NOT NULL DEFAULT 0,
+                payment_day INTEGER NOT NULL DEFAULT 10,
+                reminder_day INTEGER NOT NULL DEFAULT 20
+            )
+        """)
+        db.execute("""
+            INSERT OR IGNORE INTO sms_settings
+                (id, reminders_enabled, payment_day, reminder_day)
+            VALUES (1, 0, 10, 20)
+        """)
+
+
+
+@app.route("/sms/settings", methods=["GET", "POST"])
+def sms_settings():
+    if session.get("role") != "admin":
+        abort(403)
+
+    with connect() as db:
+        if request.method == "POST":
+            try:
+                payment_day = int(request.form.get("payment_day", ""))
+                reminder_day = int(request.form.get("reminder_day", ""))
+                reminders_enabled = 1 if request.form.get("reminders_enabled") == "1" else 0
+
+                if not 1 <= payment_day <= 31:
+                    raise ValueError("Dzień terminu płatności musi być w zakresie 1–31.")
+                if not 1 <= reminder_day <= 31:
+                    raise ValueError("Dzień przypomnienia musi być w zakresie 1–31.")
+                if reminder_day <= payment_day:
+                    raise ValueError("Dzień przypomnienia musi być późniejszy niż termin płatności.")
+
+                db.execute("""
+                    UPDATE sms_settings
+                    SET reminders_enabled=?, payment_day=?, reminder_day=?
+                    WHERE id=1
+                """, (reminders_enabled, payment_day, reminder_day))
+                flash("Ustawienia SMS zostały zapisane.", "success")
+
+            except (ValueError, TypeError) as error:
+                flash(str(error), "error")
+
+            return redirect(url_for("sms_settings"))
+
+        settings = db.execute("""
+            SELECT reminders_enabled, payment_day, reminder_day
+            FROM sms_settings WHERE id=1
+        """).fetchone()
+
+    return render_template("sms_settings.html", settings=settings)
+
+
+@app.route("/sms/send", methods=["GET", "POST"])
+def sms_send():
+    if session.get("role") != "admin":
+        abort(403)
+
+    with connect() as db:
+        groups = db.execute("""
+            SELECT DISTINCT TRIM(group_name) AS group_name
+            FROM players
+            WHERE active = 1
+              AND group_name IS NOT NULL
+              AND TRIM(group_name) <> ''
+            ORDER BY group_name
+        """).fetchall()
+
+        players = db.execute("""
+            SELECT id, first_name, last_name, group_name, phone
+            FROM players
+            WHERE active = 1
+              AND sms_notifications = 1
+              AND phone IS NOT NULL
+              AND TRIM(phone) <> ''
+            ORDER BY group_name, last_name, first_name
+        """).fetchall()
+
+    if request.method == "GET":
+        return render_template(
+            "sms_send.html",
+            groups=[r["group_name"] for r in groups],
+            players=players,
+        )
+
+    mode = request.form.get("recipient_mode", "")
+    message = request.form.get("message", "").strip()
+    group_name = None
+    player_ids = None
+
+    if not message:
+        flash("Wpisz treść wiadomości SMS.", "error")
+        return redirect(url_for("sms_send"))
+
+    if mode == "group":
+        group_name = request.form.get("group_name", "").strip()
+        if group_name not in [r["group_name"] for r in groups]:
+            flash("Wybierz prawidłową grupę.", "error")
+            return redirect(url_for("sms_send"))
+        recipients = get_sms_recipients(group_name=group_name)
+
+    elif mode == "players":
+        player_ids = request.form.getlist("player_ids")
+        recipients = get_sms_recipients(player_ids=player_ids)
+
+    else:
+        flash("Wybierz grupę albo konkretnych zawodników.", "error")
+        return redirect(url_for("sms_send"))
+
+    if not recipients:
+        flash("Brak uprawnionych odbiorców z prawidłowym numerem telefonu.", "error")
+        return redirect(url_for("sms_send"))
+
+    confirmation_id = secrets.token_urlsafe(24)
+    session["sms_confirmation"] = {
+        "id": confirmation_id,
+        "mode": mode,
+        "message": message,
+        "group_name": group_name,
+        "player_ids": player_ids or [],
+    }
+
+    return render_template(
+        "sms_send_preview.html",
+        recipients=recipients,
+        message=message,
+        mode=mode,
+        group_name=group_name,
+        player_ids=player_ids or [],
+        confirmation_id=confirmation_id,
+    )
+
+
+@app.route("/sms/send/confirm", methods=["POST"])
+def sms_send_confirm():
+    if session.get("role") != "admin":
+        abort(403)
+
+    if not SMS_ENABLED:
+        flash("Moduł SMS jest wyłączony. Włącz go w konfiguracji dodatku.", "error")
+        return redirect(url_for("sms_send"))
+
+    confirmation_id = request.form.get("confirmation_id", "")
+    pending = session.pop("sms_confirmation", None)
+
+    if (
+        not pending
+        or not pending.get("id")
+        or not hmac.compare_digest(pending["id"], confirmation_id)
+    ):
+        abort(400, "Potwierdzenie wysyłki jest nieaktualne. Przygotuj podgląd ponownie.")
+
+    mode = pending["mode"]
+    message = pending["message"]
+    group_name = pending["group_name"]
+    player_ids = pending["player_ids"] if mode == "players" else None
+
+    if not message:
+        abort(400, "Treść SMS jest pusta.")
+
+    if mode == "group" and group_name:
+        recipients = get_sms_recipients(group_name=group_name)
+    elif mode == "players" and player_ids:
+        recipients = get_sms_recipients(player_ids=player_ids)
+    else:
+        abort(400, "Nieprawidłowy wybór odbiorców.")
+
+    if not recipients:
+        abort(400, "Brak uprawnionych odbiorców.")
+
+    sent = 0
+    failed = 0
+
+    for recipient in recipients:
+        try:
+            send_sms_message(recipient["phone"], message, source="manual")
+            sent += 1
+        except Exception:
+            failed += 1
+
+    flash(
+        f"Wysyłka zakończona. Przyjęte przez bramkę: {sent}, błędy: {failed}.",
+        "success" if failed == 0 else "warning",
+    )
+    return redirect(url_for("sms_history"))
+
+
+@app.route("/sms/retry/<int:message_id>", methods=["POST"])
+def sms_retry(message_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    if not SMS_ENABLED:
+        flash("Moduł SMS jest wyłączony.", "error")
+        return redirect(url_for("sms_history"))
+
+    with connect() as db:
+        original = db.execute("""
+            SELECT id, direction, phone, message, status
+            FROM sms_messages
+            WHERE id = ?
+        """, (message_id,)).fetchone()
+
+        if not original or original["direction"] != "outgoing":
+            abort(404)
+
+        if original["status"] != "failed":
+            flash("Można ponawiać wyłącznie wiadomości ze statusem Błąd.", "error")
+            return redirect(url_for("sms_history"))
+
+        eligible_phones = db.execute("""
+            SELECT phone FROM players
+            WHERE active = 1 AND sms_notifications = 1
+              AND phone IS NOT NULL AND TRIM(phone) <> ''
+        """).fetchall()
+
+        eligible = any(
+            normalize_sms_phone(row["phone"]) == original["phone"]
+            for row in eligible_phones
+        )
+
+        if not eligible:
+            flash("Brak aktywnego zawodnika z włączonymi powiadomieniami dla tego numeru.", "error")
+            return redirect(url_for("sms_history"))
+
+        updated = db.execute("""
+            UPDATE sms_messages
+            SET status = 'retrying'
+            WHERE id = ? AND status = 'failed' AND direction = 'outgoing'
+        """, (message_id,))
+
+        if updated.rowcount != 1:
+            flash("Ta wiadomość jest już ponawiana lub zmienił się jej status.", "warning")
+            return redirect(url_for("sms_history"))
+
+        phone = original["phone"]
+        message = original["message"]
+
+    try:
+        send_sms_message(phone, message, source=f"retry:{message_id}")
+        with connect() as db:
+            db.execute("""
+                UPDATE sms_messages SET status = 'retried'
+                WHERE id = ? AND status = 'retrying'
+            """, (message_id,))
+        flash("Ponowienie przyjęte przez bramkę SMS.", "success")
+    except Exception:
+        with connect() as db:
+            db.execute("""
+                UPDATE sms_messages SET status = 'failed'
+                WHERE id = ? AND status = 'retrying'
+            """, (message_id,))
+        flash("Ponowienie nie powiodło się. Szczegóły zapisano w historii SMS.", "error")
+
+    return redirect(url_for("sms_history"))
+
+
+@app.route("/sms")
+def sms_history():
+    if session.get("role") != "admin":
+        abort(403)
+
+    page = max(1, request.args.get("page", 1, type=int))
+    per_page = 50
+    date_from = request.args.get("date_from", "").strip()
+    date_to = request.args.get("date_to", "").strip()
+    phone = request.args.get("phone", "").strip()
+    status = request.args.get("status", "").strip()
+    direction = request.args.get("direction", "").strip()
+
+    conditions = []
+    params = []
+
+    for value, expression in (
+        (date_from, "date(created_at) >= date(?)"),
+        (date_to, "date(created_at) <= date(?)"),
+        (phone, "phone LIKE ?"),
+        (status, "status = ?"),
+        (direction, "direction = ?"),
+    ):
+        if value:
+            conditions.append(expression)
+            params.append("%" + value + "%" if expression == "phone LIKE ?" else value)
+
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+
+    with connect() as db:
+        total = db.execute(
+            "SELECT COUNT(*) FROM sms_messages" + where, params
+        ).fetchone()[0]
+
+        rows = db.execute(
+            "SELECT * FROM sms_messages" + where +
+            " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            params + [per_page, (page - 1) * per_page]
+        ).fetchall()
+
+    return render_template(
+        "sms_history.html",
+        rows=rows,
+        page=page,
+        total=total,
+        pages=max(1, (total + per_page - 1) // per_page),
+        date_from=date_from,
+        date_to=date_to,
+        phone=phone,
+        status=status,
+        direction=direction,
+    )
 
 
 @app.route("/admin/audit-log")
@@ -2813,7 +3615,7 @@ def unpaid_fees():
                 FROM players
                 WHERE active=1
                   AND monthly_fee>0
-                  AND substr(created_at, 1, 7)<=?
+                  AND (created_at IS NULL OR substr(created_at, 1, 7)<=?)
             """, (selected_month,)).fetchall()
 
             for player in eligible:
@@ -2838,7 +3640,7 @@ def unpaid_fees():
                       AND mc.month > p.fee_exempt_until
                   )
               )
-              AND substr(p.created_at, 1, 7)<=?
+              AND (p.created_at IS NULL OR substr(p.created_at, 1, 7)<=?)
               AND (? = '' OR p.group_name = ?)
             GROUP BY p.id, mc.id
             ORDER BY p.last_name, p.first_name
@@ -4545,8 +5347,8 @@ def player_new():
                     (first_name,last_name,birth_date,pzpn_number,pzpn_registration_date,
                      group_name,parent_name,phone,email,monthly_fee,fee_exempt,
                      fee_exempt_type,fee_exempt_until,fee_exempt_reason,
-                     photo,active,created_at)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
+                     photo,sms_notifications,active,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)
                 """, (
                     first, last,
                     request.form.get("birth_date", ""),
@@ -4558,6 +5360,7 @@ def player_new():
                     request.form.get("email", "").strip(),
                     fee, fee_exempt, fee_exempt_type, fee_exempt_until,
                     fee_exempt_reason, photo,
+                    1 if request.form.get("sms_notifications") == "1" else 0,
                     datetime.now().isoformat(timespec="seconds")
                 ))
 
@@ -5187,7 +5990,8 @@ def player_edit(player_id):
                     first_name=?,last_name=?,birth_date=?,pzpn_number=?,
                     pzpn_registration_date=?,group_name=?,parent_name=?,phone=?,
                     email=?,monthly_fee=?,fee_exempt=?,fee_exempt_type=?,
-                    fee_exempt_until=?,fee_exempt_reason=?,photo=?
+                    fee_exempt_until=?,fee_exempt_reason=?,photo=?,
+                    sms_notifications=?
                     WHERE id=?
                 """, (
                     first, last,
@@ -5199,7 +6003,9 @@ def player_edit(player_id):
                     request.form.get("phone", "").strip(),
                     request.form.get("email", "").strip(),
                     fee, fee_exempt, fee_exempt_type, fee_exempt_until,
-                    fee_exempt_reason, photo, player_id
+                    fee_exempt_reason, photo,
+                    1 if request.form.get("sms_notifications") == "1" else 0,
+                    player_id
                 ))
 
                 db.execute(
@@ -5533,27 +6339,42 @@ def automatic_backup_worker():
         time.sleep(20)
 
 
+def incoming_sms_worker():
+    """Cyklicznie synchronizuje odebrane SMS-y z bramki."""
+    while True:
+        try:
+            imported = sync_incoming_sms()
+            if imported:
+                print("SMS: zaimportowano nowe wiadomości:", imported)
+        except Exception as exc:
+            print("BŁĄD SYNCHRONIZACJI SMS:", repr(exc))
+
+        time.sleep(60)
+
+
+def monthly_sms_reminder_worker():
+    """Codziennie sprawdza termin automatycznych przypomnień SMS."""
+    while True:
+        try:
+            sent = process_monthly_sms_reminders()
+            if sent:
+                print("SMS: wysłano automatyczne przypomnienia:", sent)
+        except Exception as exc:
+            print("BŁĄD AUTOMATYCZNYCH PRZYPOMNIEŃ SMS:", repr(exc))
+
+        time.sleep(60)
+
+
 if __name__ == "__main__":
     init_db()
     threading.Thread(target=automatic_backup_worker, daemon=True).start()
 
-    print("TEST SHARE - katalog istnieje:", os.path.isdir("/share"))
-    print("TEST SHARE - zapis dozwolony:", os.access("/share", os.W_OK))
+    if SMS_ENABLED:
+        threading.Thread(target=incoming_sms_worker, daemon=True).start()
+        threading.Thread(target=monthly_sms_reminder_worker, daemon=True).start()
+        print("SMS: automatyczna synchronizacja odebranych wiadomości uruchomiona.")
+        print("SMS: automatyczne przypomnienia miesięczne uruchomione.")
 
-    try:
-        print("TEST SHARE - zawartosc:", os.listdir("/share"))
-
-        backup_path = "/share/klub_manager_przed_importem.db"
-
-        with sqlite3.connect(DB) as source:
-            with sqlite3.connect(backup_path) as backup:
-                source.backup(backup)
-
-        print("KOPIA BAZY UTWORZONA:", backup_path)
-        print("ROZMIAR KOPII:", os.path.getsize(backup_path), "bajtow")
-
-    except Exception as e:
-        print("BLAD KOPIOWANIA:", repr(e))
 
     app.run(host="0.0.0.0", port=8099)
 
