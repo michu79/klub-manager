@@ -6,7 +6,7 @@
         <label for="month">Wybierz miesiąc rozliczenia</label>
         <select name="month" id="month" onchange="this.form.submit()">
             {% for item in month_options %}
-            <option value="{{ item.value }}" {% if item.value == selected_month %}selected{% endif %}>
+            <option value="{{ item.value }}" {% if item.is_summer_break %}style="color:#888; background-color:#eee"{% endif %} {% if item.value == selected_month %}selected{% endif %}>
                 {{ item.label }}
             </option>
             {% endfor %}

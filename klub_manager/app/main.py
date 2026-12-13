@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.23"
+APP_VERSION = "1.3.24"
 
 @app.context_processor
 def inject_app_version():
@@ -43,11 +43,28 @@ def build_month_options(current_month):
     options = []
     for index in range(start_index, end_index + 1):
         y, m = divmod(index, 12)
+        summer_break = m + 1 in (7, 8)
+        label = f"{POLISH_MONTHS[m]} {y}"
+        if summer_break:
+            label += " — przerwa wakacyjna"
+
         options.append({
             "value": f"{y:04d}-{m + 1:02d}",
-            "label": f"{POLISH_MONTHS[m]} {y}"
+            "label": label,
+            "is_summer_break": summer_break
         })
     return options
+
+
+def build_monthly_sms_message(month):
+    """Buduje dokładną treść automatycznego przypomnienia SMS."""
+    month_number = int(month[5:7])
+    return (
+        f"LUKS Orzeł Lipno: Przypominamy o nieopłaconej "
+        f"składce za {POLISH_MONTHS[month_number - 1]}. "
+        "Prosimy o uregulowanie należności. "
+        "W razie dokonania wpłaty prosimy zignorować wiadomość. Dziękujemy!"
+    )
 
 DATA = "/data"
 OPTIONS_FILE = os.path.join(DATA, "options.json")
@@ -296,6 +313,11 @@ def process_monthly_sms_reminders(now=None):
     now = now.astimezone(ZoneInfo("Europe/Warsaw"))
 
     month = now.strftime("%Y-%m")
+
+    # W lipcu i sierpniu nie wysyłamy przypomnień o składkach.
+    if now.month in (7, 8):
+        return 0
+
     if month < "2027-01":
         return 0
 
@@ -373,17 +395,7 @@ def process_monthly_sms_reminders(now=None):
                 f'{row["first_name"]} {row["last_name"]}'
             )
 
-    month_names = (
-        "styczeń", "luty", "marzec", "kwiecień",
-        "maj", "czerwiec", "lipiec", "sierpień",
-        "wrzesień", "październik", "listopad", "grudzień"
-    )
-    message = (
-        f"LUKS Orzeł Lipno: Przypominamy o nieopłaconej "
-        f"składce za {month_names[now.month - 1]}. "
-        "Prosimy o uregulowanie należności. "
-        "W razie dokonania wpłaty prosimy zignorować wiadomość. Dziękujemy!"
-    )
+    message = build_monthly_sms_message(month)
 
     sent = 0
     for phone in recipients:
@@ -1293,7 +1305,15 @@ def sms_settings():
             FROM sms_settings WHERE id=1
         """).fetchone()
 
-    return render_template("sms_settings.html", settings=settings)
+    preview_now = datetime.now(ZoneInfo("Europe/Warsaw"))
+    preview_month = preview_now.strftime("%Y-%m")
+    preview_message = build_monthly_sms_message(preview_month)
+
+    return render_template(
+        "sms_settings.html",
+        settings=settings,
+        preview_message=preview_message
+    )
 
 
 @app.route("/sms/send", methods=["GET", "POST"])
@@ -2161,6 +2181,10 @@ def get_coach(coach_id):
 
 def ensure_monthly_charge(db, player_id, month):
     """Bezpiecznie tworzy lub aktualizuje naliczenie według aktualnej stawki."""
+    # Nie tworzymy ani nie modyfikujemy wakacyjnych naliczeń.
+    if month[5:7] in ("07", "08"):
+        return
+
     fee = monthly_fee_for(db, player_id, month)
 
     existing = db.execute("""
@@ -2198,6 +2222,9 @@ def ensure_monthly_charge(db, player_id, month):
 
 def monthly_fee_for(db, player_id, month):
     """Zwraca miesięczną składkę w groszach z uwzględnieniem promocji rodzinnej."""
+    if month[5:7] in ("07", "08"):
+        return 0
+
     player = db.execute("""
         SELECT id, monthly_fee, active, fee_exempt, fee_exempt_type,
                fee_exempt_until, contract_signed
@@ -3393,6 +3420,7 @@ def dashboard():
             LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
             WHERE mc.month=?
               AND mc.month>='2027-01'
+              AND substr(mc.month, 6, 2) NOT IN ('07', '08')
               AND p.active=1
               AND p.monthly_fee>0
               AND (
@@ -3425,6 +3453,7 @@ def dashboard():
               AND p.monthly_fee>0
               AND mc.month>='2027-01'
               AND mc.month<=?
+              AND substr(mc.month, 6, 2) NOT IN ('07', '08')
               AND (
                   p.fee_exempt=0
                   OR (
@@ -3529,6 +3558,7 @@ def monthly_report():
             LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
             WHERE mc.month=?
               AND mc.month>='2027-01'
+              AND substr(mc.month, 6, 2) NOT IN ('07', '08')
               AND p.active=1
               AND p.monthly_fee>0
               AND (
@@ -3548,6 +3578,11 @@ def monthly_report():
             FROM payments
             WHERE substr(payment_date, 1, 7)=?
         """, (selected_month,)).fetchone()[0]
+
+    # Przerwa wakacyjna: raport pokazuje 0 zł, bez naruszania historii.
+    if selected_month[5:7] in ("07", "08"):
+        rows = []
+        received = 0
 
     required = sum(int(row["amount"]) for row in rows)
     allocated = sum(int(row["paid"]) for row in rows)
@@ -3632,6 +3667,7 @@ def unpaid_fees():
             WHERE p.active=1
               AND p.monthly_fee>0
               AND mc.month>='2027-01'
+              AND substr(mc.month, 6, 2) NOT IN ('07', '08')
               AND (
                   p.fee_exempt=0
                   OR (
@@ -3645,6 +3681,10 @@ def unpaid_fees():
             GROUP BY p.id, mc.id
             ORDER BY p.last_name, p.first_name
         """, (selected_month, selected_month, selected_group, selected_group)).fetchall()
+
+    # Przerwa wakacyjna: nie pokazujemy historycznych naliczeń jako zaległości.
+    if selected_month[5:7] in ("07", "08"):
+        rows = []
 
     players_with_arrears = []
     required_total = 0
@@ -5615,6 +5655,7 @@ def payment_new(player_id):
                         ), 0)
                         FROM monthly_charges mc
                         WHERE mc.player_id = ?
+                          AND substr(mc.month, 6, 2) NOT IN ('07', '08')
                     """, (player_id,)).fetchone()[0]
 
                     if outstanding >= amount:
@@ -5651,6 +5692,7 @@ def payment_new(player_id):
                     ), 0) AS balance
                     FROM monthly_charges mc
                     WHERE mc.player_id = ?
+                      AND substr(mc.month, 6, 2) NOT IN ('07', '08')
                     ORDER BY mc.month ASC
                 """, (player_id,)).fetchall()
 
@@ -5783,6 +5825,7 @@ def payment_edit(player_id, payment_id):
                         ), 0)
                         FROM monthly_charges mc
                         WHERE mc.player_id=?
+                          AND substr(mc.month, 6, 2) NOT IN ('07', '08')
                     """, (player_id,)).fetchone()[0]
 
                     if outstanding >= amount:
@@ -5822,6 +5865,7 @@ def payment_edit(player_id, payment_id):
                            ), 0) AS balance
                     FROM monthly_charges mc
                     WHERE mc.player_id=?
+                      AND substr(mc.month, 6, 2) NOT IN ('07', '08')
                     ORDER BY mc.month ASC
                 """, (player_id,)).fetchall()
 

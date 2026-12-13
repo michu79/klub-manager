@@ -28,5 +28,14 @@
 
         <button type="submit">Zapisz ustawienia</button>
     </form>
+
+    <hr>
+    <h3>Podgląd treści automatycznego SMS</h3>
+    <p class="muted">
+        Poniżej znajduje się dokładna treść przypomnienia wysyłanego do rodziców.
+        Podgląd nie wysyła wiadomości.
+    </p>
+    <textarea rows="4" readonly
+              style="width:100%; box-sizing:border-box; resize:vertical;">{{ preview_message }}</textarea>
 </div>
 {% endblock %}

@@ -1,5 +1,13 @@
 # Changelog
 
+## Wersja 1.3.24 - 2026-12-13
+
+- Wprowadzono systemową przerwę wakacyjną w lipcu i sierpniu — bez naliczania składek i tworzenia zaległości.
+- Wyłączono wakacyjne naliczenia z raportów, list zaległości oraz rozliczania nowych i edytowanych wpłat.
+- Zachowano historyczne wpłaty, naliczenia i rozliczenia.
+- Zablokowano automatyczne przypomnienia SMS o składkach w lipcu i sierpniu.
+- Dodano podgląd dokładnej treści automatycznego przypomnienia SMS w ustawieniach.
+
 ## Wersja 1.3.23 - 2026-12-13
 
 - Poprawiono numer wersji wyświetlany w stopce aplikacji.
