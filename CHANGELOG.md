@@ -1,5 +1,9 @@
 # Changelog
 
+## Wersja 1.3.23 - 2026-12-13
+
+- Poprawiono numer wersji wyświetlany w stopce aplikacji.
+
 ## Wersja 1.3.22 - 2026-12-13
 
 - Zmieniono pole grupy treningowej w formularzu zawodnika na listę rozwijaną.
