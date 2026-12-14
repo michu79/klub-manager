@@ -29,6 +29,18 @@
 </div>
 </div>
 
+<div class="card">
+<h3>Grupy</h3>
+<div class="grid">
+{% for group in group_counts %}
+<div class="card">
+<span class="muted">{{ group.group_name|group_label }}</span>
+<h2>{{ group.player_count }}</h2>
+</div>
+{% endfor %}
+</div>
+</div>
+
 <div class="card" style="max-width:360px;margin-left:auto">
 <h3>Wpływy klubu</h3>
 <span class="muted">Wpłaty zaksięgowane w {{ current_month }}</span>

@@ -3468,6 +3468,17 @@ def dashboard():
             WHERE active=1 AND group_name IS NOT NULL AND group_name != ''
         """).fetchone()[0]
 
+        group_counts = db.execute("""
+            SELECT TRIM(group_name) AS group_name,
+                   COUNT(*) AS player_count
+            FROM players
+            WHERE active=1
+              AND group_name IS NOT NULL
+              AND TRIM(group_name) != ''
+            GROUP BY TRIM(group_name)
+            ORDER BY TRIM(group_name)
+        """).fetchall()
+
         payments_month = db.execute("""
             SELECT COALESCE(SUM(amount), 0)
             FROM payments
@@ -3609,6 +3620,7 @@ def dashboard():
         players=count,
         paying_players=paying_players,
         groups=groups,
+        group_counts=group_counts,
         recent=recent,
         payments_month=payments_month,
         payments_count=payments_count,
