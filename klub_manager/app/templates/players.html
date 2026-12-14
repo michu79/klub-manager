@@ -21,10 +21,11 @@
 {% if players %}
 <div style="overflow-x:auto">
 <table>
-<thead><tr><th>Zawodnik</th><th>Grupa</th><th>Umowa</th><th>Składka</th><th></th></tr></thead>
+<thead><tr><th>Lp.</th><th>Zawodnik</th><th>Grupa</th><th>Umowa</th><th>Składka</th><th></th></tr></thead>
 <tbody>
 {% for p in players %}
 <tr>
+<td>{{ loop.index }}</td>
 <td><a href="{{ url_for('player_detail',player_id=p.id) }}">{{ p.first_name }} {{ p.last_name }}</a></td>
 <td>{{ p.group_name|group_label }}</td>
 <td>
