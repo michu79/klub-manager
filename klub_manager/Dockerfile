@@ -13,4 +13,4 @@ RUN mkdir -p /data
 
 EXPOSE 8099
 
-CMD ["python", "/app/main.py"]
+CMD ["gunicorn", "--workers", "1", "--worker-class", "gthread", "--threads", "4", "--bind", "0.0.0.0:8099", "--timeout", "120", "wsgi:app"]
