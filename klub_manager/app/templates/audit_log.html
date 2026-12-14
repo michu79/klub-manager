@@ -1,51 +1,204 @@
 {% extends "base.html" %}
 {% block content %}
-<h2>Dziennik zdarzeń</h2>
-<div class="card">
-<form method="get">
-<div class="form-grid">
-<label>Od daty<input type="date" name="date_from" value="{{ date_from }}"></label>
-<label>Do daty<input type="date" name="date_to" value="{{ date_to }}"></label>
-<label>Użytkownik<input type="text" name="username" value="{{ username }}"></label>
-<label>Operacja
-<select name="action"><option value="">Wszystkie</option>
-{% for item in actions %}<option value="{{ item }}" {% if action == item %}selected{% endif %}>{{ item }}</option>{% endfor %}
-</select></label>
-<label>Typ obiektu
-<select name="entity_type"><option value="">Wszystkie</option>
-{% for item in entity_types %}<option value="{{ item }}" {% if entity_type == item %}selected{% endif %}>{{ item }}</option>{% endfor %}
-</select></label>
+<style>
+.audit-header{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap;margin-bottom:18px}
+.audit-header h2{margin-bottom:5px}
+.audit-subtitle{color:#64748b;font-size:14px}
+.audit-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
+.audit-stat{background:#fff;border-radius:12px;padding:17px 19px;border-top:4px solid #f3c623;box-shadow:0 3px 12px #172b4320}
+.audit-stat-label{font-size:13px;color:#64748b;font-weight:bold}
+.audit-stat-value{font-size:27px;font-weight:bold;color:#173452;margin-top:5px}
+.audit-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:end}
+.audit-filters label{display:block}
+.audit-filters input,.audit-filters select{margin-bottom:8px}
+.audit-filter-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.audit-filter-actions a{color:#a51e2d;font-weight:bold;text-decoration:none}
+.audit-table-wrap{overflow-x:auto}
+.audit-table{min-width:760px}
+.audit-table th{white-space:nowrap}
+.audit-table td{vertical-align:top}
+.audit-date{white-space:nowrap;font-size:13px}
+.audit-user{font-weight:bold;color:#173452}
+.audit-role{display:block;color:#64748b;font-size:12px;margin-top:3px}
+.audit-action{display:inline-block;padding:5px 9px;border-radius:20px;font-size:12px;font-weight:bold;background:#e8edf2;color:#334155;white-space:nowrap}
+.audit-action.login{background:#dcfce7;color:#166534}
+.audit-action.logout{background:#e0e7ff;color:#3730a3}
+.audit-action.failed{background:#fee2e2;color:#991b1b}
+.audit-action.create{background:#fef3c7;color:#92400e}
+.audit-entity{font-weight:bold;color:#334155}
+.audit-id{color:#64748b;font-size:12px}
+.audit-details summary{cursor:pointer;color:#a51e2d;font-weight:bold;font-size:13px}
+.audit-detail-list{margin-top:9px;min-width:220px;max-width:480px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:9px}
+.audit-detail-row{display:grid;grid-template-columns:minmax(115px, 42%) 1fr;gap:8px;padding:6px 3px;border-bottom:1px solid #e2e8f0;font-size:12px;overflow-wrap:anywhere}
+.audit-detail-row:last-child{border-bottom:0}
+.audit-detail-row strong{color:#475569}
+.audit-detail-row span{color:#172b43}
+.audit-details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:440px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;padding:10px;font-size:12px;color:#334155}
+.audit-empty{text-align:center;padding:35px 15px;color:#64748b}
+.audit-pagination{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.audit-pagination a{color:#a51e2d;font-weight:bold;text-decoration:none;padding:8px 12px;border:1px solid #e2e8f0;border-radius:7px}
+.audit-pagination a:hover{background:#f8f1d9}
+.audit-pagination .disabled{color:#94a3b8}
+@media(max-width:600px){.audit-stat-value{font-size:23px}.audit-header{align-items:flex-start}}
+</style>
+
+<div class="audit-header">
+<div>
+<h2>📋 Dziennik zdarzeń</h2>
+<div class="audit-subtitle">Historia operacji i aktywności w Klub Managerze</div>
 </div>
+</div>
+
+<div class="audit-stats">
+<div class="audit-stat">
+<div class="audit-stat-label">Wszystkie zdarzenia</div>
+<div class="audit-stat-value">{{ total }}</div>
+</div>
+<div class="audit-stat">
+<div class="audit-stat-label">Strona</div>
+<div class="audit-stat-value">{{ page }} <span style="font-size:15px;color:#64748b">/ {{ pages }}</span></div>
+</div>
+</div>
+
+<div class="card">
+<h3>🔎 Filtrowanie zdarzeń</h3>
+<form method="get">
+<div class="audit-filters">
+<label>Od daty
+<input type="date" name="date_from" value="{{ date_from }}">
+</label>
+<label>Do daty
+<input type="date" name="date_to" value="{{ date_to }}">
+</label>
+<label>Użytkownik
+<input type="text" name="username" value="{{ username }}" placeholder="Wpisz nazwę konta">
+</label>
+<label>Rodzaj operacji
+<select name="action">
+<option value="">Wszystkie operacje</option>
+{% for item in actions %}
+<option value="{{ item }}" {% if action == item %}selected{% endif %}>
+{% if item == 'login_success' %}Udane logowanie
+{% elif item == 'login_failed' %}Nieudane logowanie
+{% elif item == 'logout' %}Wylogowanie
+{% elif item == 'player_create' %}Dodanie zawodnika
+{% else %}{{ item }}{% endif %}
+</option>
+{% endfor %}
+</select>
+</label>
+<label>Typ obiektu
+<select name="entity_type">
+<option value="">Wszystkie obiekty</option>
+{% for item in entity_types %}
+<option value="{{ item }}" {% if entity_type == item %}selected{% endif %}>
+{% if item == 'user' %}Użytkownik
+{% elif item == 'player' %}Zawodnik
+{% else %}{{ item }}{% endif %}
+</option>
+{% endfor %}
+</select>
+</label>
+<div class="audit-filter-actions">
 <button type="submit">Filtruj</button>
 <a href="{{ url_for('admin_audit_log') }}">Wyczyść filtry</a>
+</div>
+</div>
 </form>
 </div>
-<p>Łącznie wpisów: <strong>{{ total }}</strong></p>
+
 <div class="card">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+<h3 style="margin:0">Historia operacji</h3>
+<span class="muted">Znaleziono: <strong>{{ total }}</strong></span>
+</div>
+
 {% if rows %}
-<div style="overflow-x:auto">
-<table>
-<thead><tr><th>Data i godzina</th><th>Użytkownik</th><th>Operacja</th><th>Obiekt</th><th>Szczegóły</th></tr></thead>
-<tbody>
-{% for row in rows %}
+<div class="audit-table-wrap">
+<table class="audit-table">
+<thead>
 <tr>
-<td>{{ row["created_at"] }}</td>
-<td>{{ row["username"] or "—" }}{% if row["role"] %}<br><small>{{ row["role"] }}</small>{% endif %}</td>
-<td>{{ row["action"] }}</td>
-<td>{{ row["entity_type"] }}{% if row["entity_id"] %} #{{ row["entity_id"] }}{% endif %}</td>
-<td>{% if row["details"] %}<details><summary>Pokaż</summary><pre style="white-space:pre-wrap;max-width:420px;overflow-wrap:anywhere">{{ row["details"] }}</pre></details>{% else %}—{% endif %}</td>
+<th>Data i godzina</th>
+<th>Użytkownik</th>
+<th>Operacja</th>
+<th>Obiekt</th>
+<th>Szczegóły</th>
+</tr>
+</thead>
+<tbody>
+{% for item in rows %}
+{% set row = item["row"] %}
+{% set a = row["action"] %}
+<tr>
+<td class="audit-date">{{ row["created_at"]|replace("T", " ")|replace("+01:00", "")|replace("+02:00", "") }}</td>
+<td>
+<span class="audit-user">{{ row["username"] or "Nieznany użytkownik" }}</span>
+{% if row["role"] %}
+<span class="audit-role">
+{% if row["role"] == 'admin' %}Administrator
+{% elif row["role"] == 'trainer' %}Trener
+{% elif row["role"] == 'viewer' %}Podgląd
+{% else %}{{ row["role"] }}{% endif %}
+</span>
+{% endif %}
+</td>
+<td>
+<span class="audit-action {% if a == 'login_success' %}login{% elif a == 'logout' %}logout{% elif a == 'login_failed' %}failed{% elif a.endswith('_create') %}create{% endif %}">
+{% if a == 'login_success' %}✓ Udane logowanie
+{% elif a == 'login_failed' %}✕ Nieudane logowanie
+{% elif a == 'logout' %}↪ Wylogowanie
+{% elif a == 'player_create' %}+ Dodanie zawodnika
+{% else %}{{ a }}{% endif %}
+</span>
+</td>
+<td>
+<span class="audit-entity">
+{% if row["entity_type"] == 'user' %}Użytkownik
+{% elif row["entity_type"] == 'player' %}Zawodnik
+{% else %}{{ row["entity_type"] }}{% endif %}
+</span>
+{% if row["entity_id"] %}<span class="audit-id">#{{ row["entity_id"] }}</span>{% endif %}
+</td>
+<td>
+{% if item["has_details"] %}
+<details class="audit-details">
+<summary>Zobacz szczegóły</summary>
+<div class="audit-detail-list">
+{% for label, value in item["details"] %}
+<div class="audit-detail-row">
+<strong>{{ label }}:</strong>
+<span>{{ value }}</span>
+</div>
+{% endfor %}
+</div>
+</details>
+{% else %}—{% endif %}
+</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
-{% else %}<p>Brak wpisów spełniających wybrane kryteria.</p>{% endif %}
+{% else %}
+<div class="audit-empty">
+<div style="font-size:32px;margin-bottom:8px">🔍</div>
+<strong>Brak zdarzeń</strong>
+<p>Nie znaleziono wpisów spełniających wybrane kryteria.</p>
 </div>
+{% endif %}
+</div>
+
 {% if pages > 1 %}
-<div class="card">
-Strona {{ page }} z {{ pages }}
-{% if page > 1 %}<a href="{{ url_for('admin_audit_log', page=page-1, date_from=date_from, date_to=date_to, username=username, action=action, entity_type=entity_type) }}">← Poprzednia</a>{% endif %}
-{% if page < pages %}<a href="{{ url_for('admin_audit_log', page=page+1, date_from=date_from, date_to=date_to, username=username, action=action, entity_type=entity_type) }}">Następna →</a>{% endif %}
+<div class="card audit-pagination">
+<span>Strona <strong>{{ page }}</strong> z <strong>{{ pages }}</strong></span>
+<div class="actions">
+{% if page > 1 %}
+<a href="{{ url_for('admin_audit_log', page=page-1, date_from=date_from, date_to=date_to, username=username, action=action, entity_type=entity_type) }}">← Poprzednia</a>
+{% endif %}
+{% if page < pages %}
+<a href="{{ url_for('admin_audit_log', page=page+1, date_from=date_from, date_to=date_to, username=username, action=action, entity_type=entity_type) }}">Następna →</a>
+{% endif %}
+</div>
 </div>
 {% endif %}
 {% endblock %}

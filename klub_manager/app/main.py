@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.27"
+APP_VERSION = "1.3.28"
 
 @app.context_processor
 def inject_app_version():
@@ -1582,6 +1582,95 @@ def sms_history():
     )
 
 
+AUDIT_FIELD_LABELS = {
+    "username": "Konto użytkownika",
+    "reason": "Powód",
+    "player": "Zawodnik",
+    "player_id": "ID zawodnika",
+    "first_name": "Imię",
+    "last_name": "Nazwisko",
+    "birth_date": "Data urodzenia",
+    "pzpn_number": "Numer PZPN",
+    "pzpn_registration_date": "Data rejestracji PZPN",
+    "group": "Grupa",
+    "group_before": "Grupa przed zmianą",
+    "group_after": "Grupa po zmianie",
+    "parent_name": "Rodzic / opiekun",
+    "phone": "Telefon",
+    "email": "E-mail",
+    "monthly_fee": "Miesięczna składka",
+    "fee_exempt": "Zwolnienie ze składki",
+    "fee_exempt_type": "Rodzaj zwolnienia",
+    "fee_exempt_until": "Zwolnienie do",
+    "fee_exempt_reason": "Powód zwolnienia",
+    "sms_notifications": "Powiadomienia SMS",
+    "amount": "Kwota",
+    "payment_date": "Data wpłaty",
+    "family": "Rodzina",
+    "family_id": "ID rodziny",
+    "name": "Nazwa",
+    "third_child_fee": "Składka za trzecie dziecko",
+    "effective_from": "Obowiązuje od",
+    "parts": "Podział wpłaty",
+    "payment_id": "ID wpłaty",
+    "position": "Pozycja",
+    "matched_by": "Sposób dopasowania",
+    "personal_data_updated": "Zaktualizowano dane osobowe",
+    "active_before": "Aktywność przed zmianą",
+    "active_after": "Aktywność po zmianie",
+    "archived_at_before": "Archiwizacja przed zmianą",
+    "archived_at_after": "Archiwizacja po zmianie",
+    "signed_before": "Umowa podpisana wcześniej",
+    "signed_after": "Umowa podpisana po zmianie",
+    "document_before": "Dokument wcześniej",
+    "document_after": "Dokument po zmianie",
+    "file_added_or_replaced": "Dodano lub zastąpiono plik",
+    "fee_exempt_until": "Zwolnienie do",
+    "before": "Przed zmianą",
+    "after": "Po zmianie",
+}
+
+def audit_detail_lines(value, prefix=""):
+    lines = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            label = AUDIT_FIELD_LABELS.get(key, key.replace("_", " ").capitalize())
+            if key == "before":
+                label = "Przed zmianą"
+            elif key == "after":
+                label = "Po zmianie"
+            child_prefix = f"{prefix} · {label}" if prefix else label
+            if isinstance(item, (dict, list)):
+                lines.extend(audit_detail_lines(item, child_prefix))
+            else:
+                lines.append((child_prefix, audit_detail_value(key, item)))
+    elif isinstance(value, list):
+        for index, item in enumerate(value, 1):
+            child_prefix = f"{prefix} · Pozycja {index}"
+            if isinstance(item, (dict, list)):
+                lines.extend(audit_detail_lines(item, child_prefix))
+            else:
+                lines.append((child_prefix, audit_detail_value("", item)))
+    else:
+        lines.append((prefix or "Informacja", audit_detail_value("", value)))
+    return lines
+
+def audit_detail_value(key, value):
+    if value is None or value == "":
+        return "—"
+    if key in ("amount", "monthly_fee", "third_child_fee"):
+        try:
+            amount = Decimal(str(value)) / Decimal("100")
+            return f"{amount:,.2f} zł".replace(",", "X").replace(".", ",").replace("X", " ")
+        except Exception:
+            pass
+    if isinstance(value, bool):
+        return "Tak" if value else "Nie"
+    if key in ("active_before", "active_after") and value in (0, 1):
+        return "Tak" if value else "Nie"
+    return str(value)
+
+
 @app.route("/admin/audit-log")
 def admin_audit_log():
     if session.get("role") != "admin":
@@ -1629,9 +1718,21 @@ def admin_audit_log():
             "SELECT DISTINCT entity_type FROM audit_log ORDER BY entity_type"
         ).fetchall()
 
+    audit_rows = []
+    for row in rows:
+        try:
+            details = json.loads(row["details"]) if row["details"] else None
+        except (TypeError, ValueError):
+            details = None
+        audit_rows.append({
+            "row": row,
+            "details": audit_detail_lines(details) if details is not None else [],
+            "has_details": details is not None,
+        })
+
     return render_template(
         "audit_log.html",
-        rows=rows,
+        rows=audit_rows,
         page=page,
         total=total,
         pages=max(1, (total + per_page - 1) // per_page),
