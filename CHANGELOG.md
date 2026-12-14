@@ -1,5 +1,10 @@
 # Changelog
 
+## Wersja 1.3.25 - 2026-12-14
+
+- Poprawiono sortowanie zawodników według polskiego alfabetu, z uwzględnieniem polskich znaków.
+- Dodano kolumnę „Umowa” na liście zawodników, pokazującą status podpisania umowy.
+
 ## Wersja 1.3.24 - 2026-12-13
 
 - Wprowadzono systemową przerwę wakacyjną w lipcu i sierpniu — bez naliczania składek i tworzenia zaległości.

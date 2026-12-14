@@ -21,11 +21,19 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.24"
+APP_VERSION = "1.3.25"
 
 @app.context_processor
 def inject_app_version():
     return {"app_version": APP_VERSION}
+
+
+POLISH_ALPHABET = "aąbcćdeęfghijklłmnńoóprsśtuwyzźż"
+
+
+def polish_sort_key(value):
+    value = (value or "").casefold()
+    return tuple(POLISH_ALPHABET.index(ch) if ch in POLISH_ALPHABET else len(POLISH_ALPHABET) + ord(ch) for ch in value)
 
 
 POLISH_MONTHS = [
@@ -4681,8 +4689,11 @@ def players():
             WHERE active=1 AND (
                 first_name LIKE ? OR last_name LIKE ? OR group_name LIKE ?
             )
-            ORDER BY last_name, first_name
         """, (f"%{search}%", f"%{search}%", f"%{search}%")).fetchall()
+    rows = sorted(
+        rows,
+        key=lambda p: (polish_sort_key(p["last_name"]), polish_sort_key(p["first_name"]))
+    )
     return render_template("players.html", players=rows, search=search)
 
 @app.route("/coaches")
