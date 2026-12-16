@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+.bank-muted{color:#64748b;font-size:13px}
+.bank-table-wrap{overflow-x:auto}
+.bank-detail-table{min-width:1050px}
+.bank-detail-table th,.bank-detail-table td{vertical-align:top}
+.bank-number{font-variant-numeric:tabular-nums;white-space:nowrap}
+.bank-error-data{white-space:pre-wrap;overflow-wrap:anywhere;max-width:420px;font-size:12px}
+.bank-pill{display:inline-block;padding:4px 8px;border-radius:14px;background:#e8edf2;font-size:12px}
+.bank-error{background:#fff1f2}
+.bank-section{margin-top:20px}
+</style>
+
+<h2>Import bankowy #{{ bank_import["id"] }}</h2>
+<p class="bank-muted">
+    Plik: {{ bank_import["filename"] }} |
+    Data: {{ bank_import["imported_at"] }} |
+    Administrator: {{ bank_import["imported_by_name"] or "—" }}
+</p>
+<p><a href="{{ url_for('bank_import') }}">← Powrót do historii importów</a></p>
+<p>
+    Zapisane transakcje: <strong>{{ transactions|length }}</strong> |
+    Błędne wiersze: <strong>{{ errors|length }}</strong>
+</p>
+<p class="bank-muted">Podgląd danych — bez księgowania wpłat.</p>
+
+<div class="card bank-section">
+    <h3>Transakcje z wyciągu</h3>
+    {% if transactions %}
+    <div class="bank-table-wrap">
+        <table class="bank-detail-table">
+            <thead>
+                <tr>
+                    <th>Wiersz</th><th>Data</th><th>Kwota</th>
+                    <th>Nadawca</th><th>Rachunek nadawcy</th>
+                    <th>Tytuł</th><th>Sugerowane dopasowanie</th>
+                    <th>Status</th><th>Duplikat</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in transactions %}
+                <tr>
+                    <td class="bank-number">{{ item["row_number"] }}</td>
+                    <td>{{ item["payment_date"] }}</td>
+                    <td class="bank-number">{{ "%.2f"|format(item["amount"] / 100) }} zł</td>
+                    <td>{{ item["sender_name"] or "—" }}</td>
+                    <td>{{ item["sender_account"] or "—" }}</td>
+                    <td>{{ item["title"] or "—" }}</td>
+                    <td>{{ item["suggested_match_name"] or "Brak pewnego dopasowania" }}</td>
+                    <td><span class="bank-pill">{{ item["review_status"] }}</span></td>
+                    <td>{% if item["duplicate_of_transaction_id"] %}Wiersz {{ item["original_row_number"] or "?" }}{% else %}—{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>Brak poprawnych transakcji w tym pliku.</p>
+    {% endif %}
+</div>
+
+<div class="card bank-section">
+    <h3>Błędne wiersze CSV</h3>
+    {% if errors %}
+    <div class="bank-table-wrap">
+        <table class="bank-detail-table">
+            <thead><tr><th>Wiersz</th><th>Przyczyna</th><th>Dane źródłowe</th></tr></thead>
+            <tbody>
+                {% for item in errors %}
+                <tr class="bank-error">
+                    <td class="bank-number">{{ item["row_number"] }}</td>
+                    <td>{{ item["error_message"] }}</td>
+                    <td class="bank-error-data">{{ item["raw_data"] }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>Nie wykryto błędnych wierszy.</p>
+    {% endif %}
+</div>
+{% endblock %}

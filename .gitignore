@@ -8,3 +8,10 @@ password.hash
 secrets.yaml
 *.przed_*
 *_przed_*
+
+# Kopie zapasowe i tymczasowe wyciagi testowe
+*.before_*
+test_data/bank_imports/test_bledne_wiersze.csv
+
+# Pliki CSV używane wyłącznie jako dane testowe
+test_data/bank_imports/*.csv

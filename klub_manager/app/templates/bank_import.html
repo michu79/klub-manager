@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+.bank-header{margin-bottom:18px}
+.bank-subtitle{color:#64748b;font-size:14px}
+.bank-upload{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
+.bank-upload label{flex:1;min-width:240px}
+.bank-upload input{display:block;width:100%;margin-top:7px}
+.bank-help{font-size:13px;color:#64748b;margin-top:12px;line-height:1.6}
+.bank-table-wrap{overflow-x:auto}
+.bank-table{min-width:760px}
+.bank-table th,.bank-table td{vertical-align:top}
+.bank-status{display:inline-block;padding:4px 8px;border-radius:16px;background:#e8edf2;color:#334155;font-size:12px;font-weight:bold}
+.bank-number{font-variant-numeric:tabular-nums}
+.bank-empty{text-align:center;padding:30px;color:#64748b}
+</style>
+
+<div class="bank-header">
+    <h2>🏦 Import bankowy</h2>
+    <div class="bank-subtitle">
+        Wgrywanie wyciągów i przygotowanie transakcji do ręcznej weryfikacji.
+    </div>
+</div>
+
+<div class="card">
+    <h3>Dodaj wyciąg bankowy CSV</h3>
+    <form method="post" enctype="multipart/form-data" class="bank-upload">
+        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+        <label>
+            Plik CSV
+            <input type="file" name="statement" accept=".csv,text/csv" required>
+        </label>
+        <button type="submit">Wgraj i analizuj</button>
+    </form>
+    <div class="bank-help">
+        Obsługiwany jest obecnie testowy format CSV rozdzielany średnikiem,
+        z kolumnami: transaction_id, date, amount, sender_name,
+        sender_account, title. Data: RRRR-MM-DD. Kwota: PLN z maksymalnie
+        dwoma miejscami po przecinku. Maksymalny rozmiar: 10 MB.
+        Oryginalny plik jest przechowywany prywatnie. Import nie księguje wpłat.
+    </div>
+</div>
+
+<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+        <h3 style="margin:0">Historia importów</h3>
+        <span class="muted">Ostatnie 100 importów</span>
+    </div>
+
+    {% if imports %}
+    <div class="bank-table-wrap">
+        <table class="bank-table">
+            <thead>
+                <tr>
+                    <th>Import</th>
+                    <th>Data</th>
+                    <th>Plik źródłowy</th>
+                    <th>Wiersze zapisane</th>
+                    <th>Oczekujące</th>
+                    <th>Duplikaty</th>
+                    <th>Błędne wiersze</th>
+                    <th>Administrator</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in imports %}
+                <tr>
+                    <td class="bank-number"><a href="{{ url_for('bank_import_detail', import_id=item['id']) }}">#{{ item["id"] }}</a></td>
+                    <td>{{ item["imported_at"] }}</td>
+                    <td>{{ item["filename"] }}</td>
+                    <td class="bank-number">{{ item["saved_count"] or 0 }}</td>
+                    <td class="bank-number">{{ item["pending_count"] or 0 }}</td>
+                    <td class="bank-number">{{ item["duplicate_count"] or 0 }}</td>
+                    <td class="bank-number">{% if item["error_count"] %}<span class="bank-status">{{ item["error_count"] }}</span>{% else %}0{% endif %}</td>
+                    <td>{{ item["imported_by_name"] or "—" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="bank-empty">Nie wykonano jeszcze żadnego importu.</div>
+    {% endif %}
+</div>
+{% endblock %}

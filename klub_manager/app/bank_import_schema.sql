@@ -126,6 +126,22 @@ ON bank_transaction_reviews(transaction_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_bank_reviews_user
 ON bank_transaction_reviews(user_id, created_at);
 
+
+-- Błędne wiersze wyciągu zachowujemy do ręcznej analizy.
+CREATE TABLE IF NOT EXISTS bank_import_errors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    import_id INTEGER NOT NULL,
+    row_number INTEGER NOT NULL,
+    error_message TEXT NOT NULL,
+    raw_data TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(import_id) REFERENCES bank_imports(id),
+    UNIQUE(import_id, row_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_bank_import_errors_import
+ON bank_import_errors(import_id, row_number);
+
 -- Zaksięgowana transakcja jest całkowicie niezmienna.
 DROP TRIGGER IF EXISTS trg_bank_transaction_prevent_reposting;
 
@@ -202,4 +218,38 @@ WHEN OLD.review_status = 'duplicate'
   OR OLD.duplicate_of_transaction_id IS NOT NULL
 BEGIN
     SELECT RAISE(ABORT, 'Nie można usunąć duplikatu transakcji bankowej.');
+END;
+
+-- Każdy wiersz oryginalnego wyciągu musi pozostać w historii.
+CREATE TRIGGER IF NOT EXISTS trg_bank_transaction_prevent_all_delete
+BEFORE DELETE ON bank_transactions
+BEGIN
+    SELECT RAISE(ABORT, 'Nie można usunąć wiersza zaimportowanego wyciągu.');
+END;
+
+-- Import i jego źródło stanowią niezmienną historię.
+CREATE TRIGGER IF NOT EXISTS trg_bank_import_prevent_delete
+BEFORE DELETE ON bank_imports
+BEGIN
+    SELECT RAISE(ABORT, 'Nie można usunąć historii importu bankowego.');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_bank_import_prevent_source_update
+BEFORE UPDATE OF
+    filename,
+    file_path,
+    file_sha256,
+    source_format,
+    imported_at,
+    imported_by
+ON bank_imports
+WHEN
+    NEW.filename IS NOT OLD.filename
+    OR NEW.file_path IS NOT OLD.file_path
+    OR NEW.file_sha256 IS NOT OLD.file_sha256
+    OR NEW.source_format IS NOT OLD.source_format
+    OR NEW.imported_at IS NOT OLD.imported_at
+    OR NEW.imported_by IS NOT OLD.imported_by
+BEGIN
+    SELECT RAISE(ABORT, 'Nie można zmieniać danych źródłowych importu bankowego.');
 END;

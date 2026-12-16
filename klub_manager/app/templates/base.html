@@ -101,6 +101,7 @@ h2{font-size:23px}
 <a href="{{ url_for('monthly_report') }}">Rozliczenia miesięczne</a>
 <a href="{{ url_for('unpaid_fees') }}">Nieopłacone składki</a>
 <a href="{{ url_for('families') }}">Rodziny</a>
+{% if is_admin %}<a href="{{ url_for('bank_import') }}">Import bankowy</a>{% endif %}
 </div>
 </details>
 <details class="nav-group">

@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.31"
+APP_VERSION = "1.3.32"
 
 @app.context_processor
 def inject_app_version():
@@ -519,7 +519,9 @@ PHOTOS = os.path.join(DATA, "photos")
 CONTRACTS = os.path.join(DATA, "contracts")
 COACH_PHOTOS = os.path.join(DATA, "coaches_photos")
 COACH_LICENSES = os.path.join(DATA, "coaches_licenses")
+BANK_IMPORTS = os.path.join(DATA, "bank_imports")
 
+os.makedirs(BANK_IMPORTS, exist_ok=True)
 os.makedirs(PHOTOS, exist_ok=True)
 os.makedirs(CONTRACTS, exist_ok=True)
 os.makedirs(COACH_PHOTOS, exist_ok=True)
@@ -1756,6 +1758,337 @@ def admin_audit_log():
         actions=[r[0] for r in actions],
         entity_types=[r[0] for r in entity_types],
     )
+
+
+
+@app.route("/admin/bank-import", methods=["GET", "POST"])
+def bank_import():
+    if session.get("role") != "admin":
+        abort(403)
+
+    from bank_import_csv import parse_bank_csv
+    from bank_dedup import transaction_fingerprint
+    from bank_matcher import match_transaction
+
+    if request.method == "POST":
+        uploaded = request.files.get("statement")
+        if not uploaded or not uploaded.filename:
+            flash("Wybierz plik CSV do importu.", "error")
+            return redirect(url_for("bank_import"))
+
+        # Oryginalną nazwę zachowujemy w historii; nigdy nie używamy
+        # jej jako ścieżki zapisu na dysku.
+        original_filename = uploaded.filename.strip()
+        if (
+            not original_filename
+            or not original_filename.lower().endswith(".csv")
+            or "/" in original_filename
+            or "\\" in original_filename
+            or any(ord(char) < 32 for char in original_filename)
+        ):
+            flash("Wybierz prawidłowy plik CSV.", "error")
+            return redirect(url_for("bank_import"))
+
+        content = uploaded.read()
+        if not content:
+            flash("Wybrany plik jest pusty.", "error")
+            return redirect(url_for("bank_import"))
+        if len(content) > 10 * 1024 * 1024:
+            flash("Plik przekracza limit 10 MB.", "error")
+            return redirect(url_for("bank_import"))
+
+        file_sha256 = hashlib.sha256(content).hexdigest()
+
+        with connect() as db:
+            existing = db.execute(
+                "SELECT id FROM bank_imports WHERE file_sha256=?",
+                (file_sha256,)
+            ).fetchone()
+
+        if existing:
+            flash(
+                f"Ten plik został już zaimportowany (import #{existing['id']}).",
+                "error"
+            )
+            return redirect(url_for("bank_import"))
+
+        stored_filename = f"{uuid.uuid4().hex}.csv"
+        stored_path = os.path.join(BANK_IMPORTS, stored_filename)
+
+        try:
+            with open(stored_path, "xb") as target:
+                target.write(content)
+
+            parsed = parse_bank_csv(stored_path)
+
+            if (
+                not parsed["transactions"]
+                and not parsed["duplicates"]
+                and not parsed["errors"]
+            ):
+                raise ValueError("Plik nie zawiera żadnych wierszy transakcji.")
+
+            records = [
+                (line, transaction, None)
+                for line, transaction in parsed["transaction_lines"]
+            ]
+            records.extend(
+                (
+                    item["line"],
+                    item["transaction"],
+                    item["duplicate_of_line"]
+                )
+                for item in parsed["duplicates"]
+            )
+            records.sort(key=lambda item: item[0])
+
+            with connect() as db:
+                db.execute("BEGIN")
+
+                # Ponowna kontrola SHA-256 wewnątrz transakcji.
+                existing = db.execute(
+                    "SELECT id FROM bank_imports WHERE file_sha256=?",
+                    (file_sha256,)
+                ).fetchone()
+                if existing:
+                    raise ValueError(
+                        f"Ten plik jest już w bazie (import #{existing['id']})."
+                    )
+
+                players = [
+                    dict(row) for row in db.execute("""
+                        SELECT id, first_name, last_name, parent_name
+                        FROM players
+                        WHERE active=1
+                        ORDER BY last_name, first_name
+                    """).fetchall()
+                ]
+
+                cursor = db.execute("""
+                    INSERT INTO bank_imports (
+                        filename, file_path, file_sha256,
+                        source_format, imported_by, status,
+                        transaction_count
+                    )
+                    VALUES (?, ?, ?, 'csv', ?, 'imported', ?)
+                """, (
+                    original_filename,
+                    stored_filename,
+                    file_sha256,
+                    session.get("user_id"),
+                    len(records)
+                ))
+                import_id = cursor.lastrowid
+
+                line_to_id = {}
+                saved_count = 0
+                duplicate_count = 0
+                possible_duplicate_count = 0
+
+                for line, transaction, duplicate_line in records:
+                    fingerprint = transaction_fingerprint(transaction)
+                    bank_id = transaction["transaction_id"]
+
+                    previous = db.execute("""
+                        SELECT id
+                        FROM bank_transactions
+                        WHERE bank_transaction_id=?
+                          AND review_status <> 'duplicate'
+                        ORDER BY id
+                        LIMIT 1
+                    """, (bank_id,)).fetchone()
+
+                    duplicate_of_id = None
+                    if duplicate_line is not None:
+                        duplicate_of_id = line_to_id.get(duplicate_line)
+                        if duplicate_of_id is None:
+                            raise ValueError(
+                                f"Nie znaleziono pierwszego wiersza "
+                                f"duplikatu (wiersz {line})."
+                            )
+                    elif previous:
+                        duplicate_of_id = previous["id"]
+
+                    match = match_transaction(transaction, players)
+                    candidates = match.get("candidates", [])
+                    suggested_player_id = None
+                    if match.get("status") == "pewne" and candidates:
+                        suggested_player_id = candidates[0]["player_id"]
+
+                    if duplicate_of_id is not None:
+                        review_status = "duplicate"
+                        duplicate_count += 1
+                    else:
+                        review_status = "pending"
+                        possible = db.execute("""
+                            SELECT id FROM bank_transactions
+                            WHERE fingerprint=?
+                            LIMIT 1
+                        """, (fingerprint,)).fetchone()
+                        if possible:
+                            possible_duplicate_count += 1
+
+                    cursor = db.execute("""
+                        INSERT INTO bank_transactions (
+                            import_id, row_number, bank_transaction_id,
+                            fingerprint, payment_date, amount,
+                            sender_name, sender_account, title,
+                            suggested_player_id, review_status,
+                            posting_status, duplicate_of_transaction_id
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                                ?, 'not_posted', ?)
+                    """, (
+                        import_id,
+                        line,
+                        bank_id,
+                        fingerprint,
+                        transaction["date"],
+                        transaction["amount_grosze"],
+                        transaction["sender_name"],
+                        transaction["sender_account"],
+                        transaction["title"],
+                        suggested_player_id,
+                        review_status,
+                        duplicate_of_id
+                    ))
+
+                    line_to_id[line] = cursor.lastrowid
+                    saved_count += 1
+
+                for error in parsed["errors"]:
+                    db.execute("""
+                        INSERT INTO bank_import_errors (
+                            import_id, row_number, error_message, raw_data
+                        )
+                        VALUES (?, ?, ?, ?)
+                    """, (
+                        import_id,
+                        error["line"],
+                        error["message"],
+                        json.dumps(
+                            error.get("raw_data", {}),
+                            ensure_ascii=False
+                        )
+                    ))
+
+                audit_log(
+                    db,
+                    "bank_import_create",
+                    "bank_import",
+                    import_id,
+                    {
+                        "filename": original_filename,
+                        "transaction_count": saved_count,
+                        "duplicate_count": duplicate_count,
+                        "possible_duplicate_count": possible_duplicate_count,
+                        "parser_errors": len(parsed["errors"]),
+                        "sha256": file_sha256
+                    }
+                )
+
+            message = (
+                f"Import #{import_id} zapisany. "
+                f"Transakcje: {saved_count}, duplikaty: {duplicate_count}."
+            )
+            if parsed["errors"]:
+                message += (
+                    f" Błędne wiersze pominięte w bazie: "
+                    f"{len(parsed['errors'])} — oryginalny plik zachowano."
+                )
+            if possible_duplicate_count:
+                message += (
+                    f" Możliwe powtórzenia do ręcznej kontroli: "
+                    f"{possible_duplicate_count}."
+                )
+
+            flash(message, "success")
+            return redirect(url_for("bank_import"))
+
+        except Exception as exc:
+            # Nie usuwamy przesłanego wyciągu nawet wtedy, gdy import
+            # nie powiedzie się. Oryginał może być potrzebny do analizy.
+            flash(
+                f"Import nie został zapisany: {exc} "
+                f"Plik źródłowy zachowano w katalogu importów.",
+                "error"
+            )
+            return redirect(url_for("bank_import"))
+
+    with connect() as db:
+        imports = db.execute("""
+            SELECT bi.id, bi.filename, bi.imported_at,
+                   bi.status, bi.transaction_count,
+                   u.username AS imported_by_name,
+                   COUNT(bt.id) AS saved_count,
+                   SUM(CASE WHEN bt.review_status='duplicate'
+                            THEN 1 ELSE 0 END) AS duplicate_count,
+                   SUM(CASE WHEN bt.review_status='pending'
+                            THEN 1 ELSE 0 END) AS pending_count,
+                   (
+                       SELECT COUNT(*)
+                       FROM bank_import_errors bie
+                       WHERE bie.import_id=bi.id
+                   ) AS error_count
+            FROM bank_imports bi
+            LEFT JOIN users u ON u.id=bi.imported_by
+            LEFT JOIN bank_transactions bt ON bt.import_id=bi.id
+            GROUP BY bi.id
+            ORDER BY bi.imported_at DESC, bi.id DESC
+            LIMIT 100
+        """).fetchall()
+
+    return render_template("bank_import.html", imports=imports)
+
+
+@app.route("/admin/bank-import/<int:import_id>")
+def bank_import_detail(import_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    with connect() as db:
+        bank_import = db.execute("""
+            SELECT bi.*, u.username AS imported_by_name
+            FROM bank_imports bi
+            LEFT JOIN users u ON u.id=bi.imported_by
+            WHERE bi.id=?
+        """, (import_id,)).fetchone()
+
+        if not bank_import:
+            abort(404)
+
+        transactions = db.execute("""
+            SELECT bt.*,
+                   COALESCE(sp.first_name || ' ' || sp.last_name, sf.name)
+                       AS suggested_match_name,
+                   COALESCE(cp.first_name || ' ' || cp.last_name, cf.name)
+                       AS selected_match_name,
+                   original.row_number AS original_row_number
+            FROM bank_transactions bt
+            LEFT JOIN players sp ON sp.id=bt.suggested_player_id
+            LEFT JOIN families sf ON sf.id=bt.suggested_family_id
+            LEFT JOIN players cp ON cp.id=bt.selected_player_id
+            LEFT JOIN families cf ON cf.id=bt.selected_family_id
+            LEFT JOIN bank_transactions original
+                ON original.id=bt.duplicate_of_transaction_id
+            WHERE bt.import_id=?
+            ORDER BY bt.row_number
+        """, (import_id,)).fetchall()
+
+        errors = db.execute("""
+            SELECT row_number, error_message, raw_data
+            FROM bank_import_errors
+            WHERE import_id=?
+            ORDER BY row_number
+        """, (import_id,)).fetchall()
+
+    return render_template(
+        "bank_import_detail.html",
+        bank_import=bank_import,
+        transactions=transactions,
+        errors=errors
+    )
+
 
 @app.before_request
 def csrf_check():

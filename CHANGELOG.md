@@ -1,5 +1,15 @@
 # Changelog
 
+## Wersja 1.3.32 - 2026-12-16
+
+- Dodano administracyjny moduł importu wyciągów bankowych CSV.
+- Dodano walidację plików, parsowanie transakcji i zachowanie oryginalnego wyciągu z kontrolą SHA-256.
+- Dodano historię importów, szczegóły transakcji oraz podgląd błędnych wierszy.
+- Dodano wykrywanie duplikatów i ochronę przed ich zatwierdzeniem oraz księgowaniem.
+- Dodano sugestie dopasowania transakcji do zawodników i rodziców, wymagające ręcznej weryfikacji.
+- Zabezpieczono historię importów i wszystkie wiersze wyciągu przed usuwaniem oraz zmianą danych źródłowych.
+- Zachowano wyłącznie ręczne zatwierdzanie wpłat — import nie księguje automatycznie należności.
+
 ## Wersja 1.3.31 - 2026-12-16
 
 - Wydzielono obsługę księgowania wpłat indywidualnych i rodzinnych do wspólnych funkcji serwisowych.
