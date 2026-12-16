@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+    <h1>✏️ Edycja wpisu</h1>
+    <p>Zmiana treści wspólnego wpisu klubowego.</p>
+</div>
+
+<section class="card">
+    <form method="POST">
+        <input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
+
+        <label for="title">Tytuł</label>
+        <input type="text" id="title" name="title" maxlength="200"
+               value="{{ note['title'] }}" required>
+
+        <label for="content">Treść / opis</label>
+        <textarea id="content" name="content" rows="6">{{ note['content'] }}</textarea>
+
+        <div style="display:flex; gap:10px; margin-top:16px;">
+            <button type="submit">💾 Zapisz zmiany</button>
+            <a href="{{ url_for('club_notes') }}">Anuluj</a>
+        </div>
+    </form>
+</section>
+{% endblock %}

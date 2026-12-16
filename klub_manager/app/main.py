@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.32"
+APP_VERSION = "1.3.33"
 
 @app.context_processor
 def inject_app_version():
@@ -1279,6 +1279,19 @@ def init_db():
         """)
 
 
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS club_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                completed INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                created_by TEXT,
+                updated_by TEXT
+            )
+        """)
+
         # Schemat importu bankowego – bezpieczna inicjalizacja tabel i triggerów.
         bank_schema_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
@@ -2110,6 +2123,11 @@ VIEWER_ENDPOINTS = {
     "coach_detail",
     "coach_photo",
     "logout",
+    "club_notes",
+    "club_note_edit",
+    "club_note_add",
+    "club_note_toggle",
+    "club_note_delete",
 }
 
 TRAINER_ENDPOINTS = {
@@ -2118,6 +2136,11 @@ TRAINER_ENDPOINTS = {
     "trainer_attendance",
     "trainer_attendance_report",
     "logout",
+    "club_notes",
+    "club_note_edit",
+    "club_note_add",
+    "club_note_toggle",
+    "club_note_delete",
 }
 
 
@@ -2147,6 +2170,10 @@ def require_login():
                 "logout",
                 "trainer_schedule",
                 "trainer_attendance",
+                "club_note_add",
+                "club_note_edit",
+                "club_note_toggle",
+                "club_note_delete",
             ):
                 abort(403)
 
@@ -2157,7 +2184,13 @@ def require_login():
         abort(403)
 
     if request.method not in ("GET", "HEAD", "OPTIONS"):
-        if request.endpoint != "logout":
+        if request.endpoint not in (
+            "logout",
+            "club_note_add",
+            "club_note_edit",
+            "club_note_toggle",
+            "club_note_delete",
+        ):
             abort(403)
 
     if request.endpoint not in VIEWER_ENDPOINTS:
@@ -3768,6 +3801,140 @@ def trainer_attendance():
         guest_groups=guest_groups,
         selected_guest_group=selected_guest_group
     )
+
+
+@app.route("/notatnik")
+def club_notes():
+    init_db()
+    with connect() as db:
+        notes = db.execute("""
+            SELECT * FROM club_notes
+            ORDER BY completed ASC, updated_at DESC, id DESC
+        """).fetchall()
+
+    return render_template("notebook.html", notes=notes)
+
+
+@app.route("/notatnik/dodaj", methods=["POST"])
+def club_note_add():
+    title = request.form.get("title", "").strip()
+    content = request.form.get("content", "").strip()
+
+    if not title:
+        flash("Wpisz tytuł sprawy.", "error")
+        return redirect(url_for("club_notes"))
+
+    now = datetime.now(ZoneInfo("Europe/Warsaw")).isoformat(timespec="seconds")
+    username = session.get("username", "Nieznany")
+
+    init_db()
+    with connect() as db:
+        cursor = db.execute("""
+            INSERT INTO club_notes
+                (title, content, completed, created_at, updated_at,
+                 created_by, updated_by)
+            VALUES (?, ?, 0, ?, ?, ?, ?)
+        """, (title, content, now, now, username, username))
+        audit_log(
+            db, "club_note_create", "club_note", cursor.lastrowid,
+            {"title": title}
+        )
+
+    flash("Dodano nowy wpis.")
+    return redirect(url_for("club_notes"))
+
+
+@app.route("/notatnik/<int:note_id>/edytuj", methods=["GET", "POST"])
+def club_note_edit(note_id):
+    init_db()
+
+    with connect() as db:
+        note = db.execute(
+            "SELECT * FROM club_notes WHERE id = ?", (note_id,)
+        ).fetchone()
+
+        if not note:
+            abort(404)
+
+        if request.method == "POST":
+            title = request.form.get("title", "").strip()
+            content = request.form.get("content", "").strip()
+
+            if not title:
+                flash("Tytuł sprawy nie może być pusty.", "error")
+                return redirect(url_for("club_note_edit", note_id=note_id))
+
+            now = datetime.now(ZoneInfo("Europe/Warsaw")).isoformat(timespec="seconds")
+            db.execute("""
+                UPDATE club_notes
+                SET title = ?, content = ?, updated_at = ?, updated_by = ?
+                WHERE id = ?
+            """, (
+                title, content, now,
+                session.get("username", "Nieznany"), note_id
+            ))
+            audit_log(
+                db, "club_note_update", "club_note", note_id,
+                {"title": title}
+            )
+
+    if request.method == "POST":
+        flash("Zapisano zmiany.")
+        return redirect(url_for("club_notes"))
+
+    return render_template("notebook_edit.html", note=note)
+
+
+@app.route("/notatnik/<int:note_id>/status", methods=["POST"])
+def club_note_toggle(note_id):
+    init_db()
+    now = datetime.now(ZoneInfo("Europe/Warsaw")).isoformat(timespec="seconds")
+
+    with connect() as db:
+        note = db.execute(
+            "SELECT completed FROM club_notes WHERE id = ?", (note_id,)
+        ).fetchone()
+
+        if not note:
+            abort(404)
+
+        new_status = 0 if note["completed"] else 1
+        db.execute("""
+            UPDATE club_notes
+            SET completed = ?, updated_at = ?, updated_by = ?
+            WHERE id = ?
+        """, (
+            new_status, now,
+            session.get("username", "Nieznany"), note_id
+        ))
+        audit_log(
+            db, "club_note_toggle", "club_note", note_id,
+            {"completed": bool(new_status)}
+        )
+
+    return redirect(url_for("club_notes"))
+
+
+@app.route("/notatnik/<int:note_id>/usun", methods=["POST"])
+def club_note_delete(note_id):
+    init_db()
+    with connect() as db:
+        note = db.execute(
+            "SELECT title FROM club_notes WHERE id = ?", (note_id,)
+        ).fetchone()
+        if not note:
+            abort(404)
+
+        db.execute(
+            "DELETE FROM club_notes WHERE id = ?", (note_id,)
+        )
+        audit_log(
+            db, "club_note_delete", "club_note", note_id,
+            {"title": note["title"]}
+        )
+
+    flash("Usunięto wpis.")
+    return redirect(url_for("club_notes"))
 
 
 @app.route("/")

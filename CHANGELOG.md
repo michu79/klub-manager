@@ -1,5 +1,14 @@
 # Changelog
 
+## Wersja 1.3.33 - 2026-12-16
+
+- Dodano wspólny notatnik klubowy dostępny dla administratora, trenera i podglądającego.
+- Dodano tworzenie, edycję, usuwanie i oznaczanie spraw jako wykonanych.
+- Dodano zapisywanie autora oraz dat utworzenia i ostatniej modyfikacji wpisów.
+- Dodano sortowanie zadań z niewykonanymi wpisami na początku listy.
+- Dodano rejestrowanie operacji notatnika w dzienniku audytowym.
+- Zabezpieczono operacje formularzy tokenem CSRF.
+
 ## Wersja 1.3.32 - 2026-12-16
 
 - Dodano administracyjny moduł importu wyciągów bankowych CSV.
