@@ -1,5 +1,13 @@
 # Changelog
 
+## Wersja 1.3.31 - 2026-12-16
+
+- Wydzielono obsługę księgowania wpłat indywidualnych i rodzinnych do wspólnych funkcji serwisowych.
+- Dodano walidację kwot i dat bezpośrednio w funkcjach księgujących.
+- Zabezpieczono wpłaty pochodzące z importu bankowego przed nieuprawnioną edycją i usuwaniem.
+- Dodano fundament bazy danych importu wyciągów bankowych, historię decyzji oraz zabezpieczenia duplikatów.
+- Zachowano ręczne zatwierdzanie księgowania wpłat.
+
 ## Wersja 1.3.25 - 2026-12-14
 
 - Poprawiono sortowanie zawodników według polskiego alfabetu, z uwzględnieniem polskich znaków.

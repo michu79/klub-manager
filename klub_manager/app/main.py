@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.29"
+APP_VERSION = "1.3.31"
 
 @app.context_processor
 def inject_app_version():
@@ -577,6 +577,7 @@ def audit_log(db, action, entity_type, entity_id=None, details=None):
     except Exception as e:
         print("Błąd zapisu dziennika audytowego:", repr(e))
         raise
+
 
 
 
@@ -1274,6 +1275,17 @@ def init_db():
                 (id, reminders_enabled, payment_day, reminder_day)
             VALUES (1, 0, 10, 20)
         """)
+
+
+        # Schemat importu bankowego – bezpieczna inicjalizacja tabel i triggerów.
+        bank_schema_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "bank_import_schema.sql"
+        )
+        with open(bank_schema_path, encoding="utf-8") as schema_file:
+            bank_schema_sql = schema_file.read()
+
+        db.executescript("BEGIN;\n" + bank_schema_sql + "\nCOMMIT;")
 
 
 
@@ -4359,6 +4371,25 @@ def family_payment_delete(family_id, payment_id):
             if payment is None:
                 abort(404)
 
+            bank_table_exists = db.execute("""
+                SELECT 1 FROM sqlite_master
+                WHERE type='table' AND name='bank_transactions'
+            """).fetchone()
+
+            if bank_table_exists:
+                bank_payment = db.execute("""
+                    SELECT id FROM bank_transactions
+                    WHERE posted_family_payment_id=?
+                      AND posting_status='posted'
+                    LIMIT 1
+                """, (payment_id,)).fetchone()
+
+                if bank_payment:
+                    raise ValueError(
+                        "Nie można usunąć wpłaty rodzinnej zaksięgowanej "
+                        "z importu bankowego."
+                    )
+
             family = db.execute(
                 "SELECT name FROM families WHERE id=?",
                 (family_id,)
@@ -4418,6 +4449,155 @@ def family_payment_delete(family_id, payment_id):
     return redirect(url_for("families"))
 
 
+def post_family_payment(db, family_id, amount, payment_date, description="", edit_payment_id=None):
+    """Księguje wpłatę rodzinną i rozdziela ją na należności dzieci."""
+    if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+        raise ValueError("Kwota wpłaty musi być dodatnią liczbą całkowitą groszy.")
+
+    try:
+        parsed_date = datetime.strptime(payment_date, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        raise ValueError("Nieprawidłowa data wpłaty. Wymagany format RRRR-MM-DD.")
+
+    if parsed_date > datetime.now().date():
+        raise ValueError("Data wpłaty nie może być datą przyszłą.")
+
+    payment_month = parsed_date.strftime("%Y-%m")
+    def next_month(month):
+        year, number = map(int, month.split('-'))
+        if number == 12:
+            return f'{year + 1:04d}-01'
+        return f'{year:04d}-{number + 1:02d}'
+
+    if edit_payment_id is not None:
+        bank_table_exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bank_transactions'"
+        ).fetchone()
+
+        if bank_table_exists:
+            bank_payment = db.execute(
+                "SELECT id FROM bank_transactions "
+                "WHERE posted_family_payment_id=? AND posting_status='posted' LIMIT 1",
+                (edit_payment_id,)
+            ).fetchone()
+
+            if bank_payment:
+                raise ValueError(
+                    "Nie można edytować wpłaty rodzinnej zaksięgowanej "
+                    "z importu bankowego."
+                )
+
+        old_payment = db.execute('\n                    SELECT * FROM family_payments\n                    WHERE id=? AND family_id=?\n                ', (edit_payment_id, family_id)).fetchone()
+        if old_payment is None:
+            raise ValueError('Nie znaleziono wpłaty rodzinnej.')
+        old_parts = db.execute('\n                    SELECT player_id, amount\n                    FROM family_payment_parts\n                    WHERE family_payment_id=?\n                ', (edit_payment_id,)).fetchall()
+        child_payment_ids = db.execute('\n                    SELECT payment_id FROM family_payment_parts\n                    WHERE family_payment_id=?\n                ', (edit_payment_id,)).fetchall()
+        for child_payment in child_payment_ids:
+            db.execute('\n                        DELETE FROM payment_allocations WHERE payment_id=?\n                    ', (child_payment['payment_id'],))
+        db.execute('\n                    DELETE FROM family_payment_parts\n                    WHERE family_payment_id=?\n                ', (edit_payment_id,))
+        for child_payment in child_payment_ids:
+            db.execute('DELETE FROM payments WHERE id=?', (child_payment['payment_id'],))
+        db.execute('\n                    DELETE FROM family_payments WHERE id=?\n                ', (edit_payment_id,))
+    family = db.execute('\n                SELECT id, name, archived_at\n                FROM families\n                WHERE id=?\n            ', (family_id,)).fetchone()
+    if not family:
+        raise ValueError('Nie znaleziono rodziny.')
+    if family['archived_at']:
+        raise ValueError('Nie można przyjmować wpłat na zarchiwizowaną rodzinę.')
+    rows = db.execute('\n                SELECT fm.player_id, fm.position,\n                       fm.valid_from, fm.valid_to,\n                       p.first_name, p.last_name,\n                       p.created_at, p.active, p.fee_exempt\n                FROM family_memberships fm\n                JOIN players p ON p.id=fm.player_id\n                WHERE fm.family_id=?\n                  AND p.active=1\n                  AND p.fee_exempt=0\n                ORDER BY fm.position, fm.player_id\n            ', (family_id,)).fetchall()
+    ranges = {}
+    for row in rows:
+        start = row['valid_from'][:7]
+        if row['valid_from'][8:10] != '01':
+            start = next_month(start)
+        created = (row['created_at'] or '2026-12-01')[:7]
+        start = max(start, created)
+        end = row['valid_to'][:7] if row['valid_to'] else None
+        if end and start > end:
+            continue
+        ranges.setdefault(row['player_id'], []).append({'start': start, 'end': end, 'position': row['position'], 'first_name': row['first_name'], 'last_name': row['last_name']})
+    if not ranges:
+        raise ValueError('Rodzina nie ma aktywnych zawodników uprawnionych do rozliczenia.')
+
+    def membership_for_month(player_id, month):
+        for item in ranges.get(player_id, []):
+            if item['start'] <= month and (item['end'] is None or item['end'] >= month):
+                return item
+        return None
+
+    def get_charge_rows():
+        ids = list(ranges)
+        placeholders = ','.join(('?' for _ in ids))
+        result = db.execute(f'\n                    SELECT mc.id, mc.player_id, mc.month, mc.amount,\n                           mc.amount - COALESCE(SUM(pa.amount), 0) AS balance\n                    FROM monthly_charges mc\n                    LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id\n                    WHERE mc.player_id IN ({placeholders})\n                    GROUP BY mc.id\n                ', ids).fetchall()
+        eligible = []
+        for charge in result:
+            membership = membership_for_month(charge['player_id'], charge['month'])
+            if membership:
+                eligible.append({'id': charge['id'], 'player_id': charge['player_id'], 'month': charge['month'], 'balance': max(0, int(charge['balance'])), 'position': membership['position']})
+        return sorted(eligible, key=lambda c: (c['month'], c['position'], c['player_id']))
+    first_month = min((item['start'] for player_ranges in ranges.values() for item in player_ranges))
+    generated_until = max(first_month, payment_month)
+    month = first_month
+    while month <= generated_until:
+        for player_id in ranges:
+            if membership_for_month(player_id, month):
+                ensure_monthly_charge(db, player_id, month)
+        month = next_month(month)
+    charges = get_charge_rows()
+    outstanding = sum((c['balance'] for c in charges))
+    attempts = 0
+    while outstanding < amount and attempts < 120:
+        month = next_month(generated_until)
+        generated_until = month
+        attempts += 1
+        for player_id in ranges:
+            if membership_for_month(player_id, month):
+                ensure_monthly_charge(db, player_id, month)
+        charges = get_charge_rows()
+        outstanding = sum((c['balance'] for c in charges))
+        if not any((membership_for_month(pid, next_month(month)) and monthly_fee_for(db, pid, next_month(month)) > 0 for pid in ranges)):
+            if outstanding < amount:
+                break
+    remaining = amount
+    allocations_by_player = {}
+    allocations = []
+    for charge in charges:
+        if remaining <= 0:
+            break
+        allocated = min(remaining, charge['balance'])
+        if allocated <= 0:
+            continue
+        allocations.append({'player_id': charge['player_id'], 'charge_id': charge['id'], 'amount': allocated})
+        allocations_by_player[charge['player_id']] = allocations_by_player.get(charge['player_id'], 0) + allocated
+        remaining -= allocated
+    if not allocations_by_player:
+        raise ValueError('Nie znaleziono składek rodzinnych, do których można przypisać wpłatę.')
+    first_player_id = next(iter(allocations_by_player))
+    allocations_by_player[first_player_id] += remaining
+    cursor = db.execute('\n                INSERT INTO family_payments\n                (family_id, amount, payment_date, description)\n                VALUES (?, ?, ?, ?)\n            ', (family_id, amount, payment_date, description))
+    family_payment_id = cursor.lastrowid
+    for player_id, child_amount in allocations_by_player.items():
+        player_description = f"Wpłata rodzinna #{family_payment_id} – {family['name']}"
+        if description:
+            player_description += f': {description}'
+        payment_cursor = db.execute('\n                    INSERT INTO payments\n                    (player_id, amount, payment_date, description)\n                    VALUES (?, ?, ?, ?)\n                ', (player_id, child_amount, payment_date, player_description))
+        payment_id = payment_cursor.lastrowid
+        db.execute('\n                    INSERT INTO family_payment_parts\n                    (family_payment_id, payment_id, player_id, amount)\n                    VALUES (?, ?, ?, ?)\n                ', (family_payment_id, payment_id, player_id, child_amount))
+        for allocation in allocations:
+            if allocation['player_id'] != player_id:
+                continue
+            db.execute('\n                        INSERT INTO payment_allocations\n                        (payment_id, charge_id, amount)\n                        VALUES (?, ?, ?)\n                    ', (payment_id, allocation['charge_id'], allocation['amount']))
+    saved_total = sum(allocations_by_player.values())
+    if saved_total != amount:
+        raise ValueError('Błąd kontroli sumy wpłaty rodzinnej.')
+    new_parts = [{'player_id': player_id, 'amount': child_amount} for player_id, child_amount in allocations_by_player.items()]
+    if edit_payment_id is not None:
+        audit_log(db, 'family_payment_update', 'family_payment', family_payment_id, {'family_id': family_id, 'family': family['name'], 'before': {'amount': old_payment['amount'], 'payment_date': old_payment['payment_date'], 'parts': [{'player_id': part['player_id'], 'amount': part['amount']} for part in old_parts]}, 'after': {'amount': amount, 'payment_date': payment_date, 'parts': new_parts}})
+    else:
+        audit_log(db, 'family_payment_create', 'family_payment', family_payment_id, {'family_id': family_id, 'family': family['name'], 'amount': amount, 'payment_date': payment_date, 'parts': new_parts})
+    return family_payment_id
+
+
+
 @app.route("/families/<int:family_id>/payments/new", methods=["POST"])
 def family_payment_new(family_id):
     try:
@@ -4426,7 +4606,6 @@ def family_payment_new(family_id):
 
         if not amount_decimal.is_finite():
             raise ValueError("Nieprawidłowa kwota.")
-
         if amount_decimal != amount_decimal.to_integral_value():
             raise ValueError("Kwota może mieć maksymalnie dwa miejsca po przecinku.")
 
@@ -4436,343 +4615,18 @@ def family_payment_new(family_id):
 
         payment_date = request.form.get("payment_date", "").strip()
         parsed_date = datetime.strptime(payment_date, "%Y-%m-%d").date()
-
         if parsed_date > datetime.now().date():
             raise ValueError("Data wpłaty nie może być datą przyszłą.")
 
-        payment_month = parsed_date.strftime("%Y-%m")
         description = request.form.get("description", "").strip()
         edit_payment_id = request.form.get("edit_payment_id", "").strip()
         edit_payment_id = int(edit_payment_id) if edit_payment_id else None
 
-        def next_month(month):
-            year, number = map(int, month.split("-"))
-            if number == 12:
-                return f"{year + 1:04d}-01"
-            return f"{year:04d}-{number + 1:02d}"
-
-        def previous_month(month):
-            year, number = map(int, month.split("-"))
-            if number == 1:
-                return f"{year - 1:04d}-12"
-            return f"{year:04d}-{number - 1:02d}"
-
         with connect() as db:
-            if edit_payment_id is not None:
-                old_payment = db.execute("""
-                    SELECT * FROM family_payments
-                    WHERE id=? AND family_id=?
-                """, (edit_payment_id, family_id)).fetchone()
-
-                if old_payment is None:
-                    raise ValueError("Nie znaleziono wpłaty rodzinnej.")
-
-                old_parts = db.execute("""
-                    SELECT player_id, amount
-                    FROM family_payment_parts
-                    WHERE family_payment_id=?
-                """, (edit_payment_id,)).fetchall()
-
-                child_payment_ids = db.execute("""
-                    SELECT payment_id FROM family_payment_parts
-                    WHERE family_payment_id=?
-                """, (edit_payment_id,)).fetchall()
-
-                for child_payment in child_payment_ids:
-                    db.execute("""
-                        DELETE FROM payment_allocations WHERE payment_id=?
-                    """, (child_payment["payment_id"],))
-
-                db.execute("""
-                    DELETE FROM family_payment_parts
-                    WHERE family_payment_id=?
-                """, (edit_payment_id,))
-
-                # Usuwamy techniczne wpłaty dzieci po zapisanych wcześniej ID.
-                for child_payment in child_payment_ids:
-                    db.execute(
-                        "DELETE FROM payments WHERE id=?",
-                        (child_payment["payment_id"],)
-                    )
-
-                db.execute("""
-                    DELETE FROM family_payments WHERE id=?
-                """, (edit_payment_id,))
-
-            family = db.execute("""
-                SELECT id, name, archived_at
-                FROM families
-                WHERE id=?
-            """, (family_id,)).fetchone()
-
-            if not family:
-                raise ValueError("Nie znaleziono rodziny.")
-            if family["archived_at"]:
-                raise ValueError("Nie można przyjmować wpłat na zarchiwizowaną rodzinę.")
-
-            rows = db.execute("""
-                SELECT fm.player_id, fm.position,
-                       fm.valid_from, fm.valid_to,
-                       p.first_name, p.last_name,
-                       p.created_at, p.active, p.fee_exempt
-                FROM family_memberships fm
-                JOIN players p ON p.id=fm.player_id
-                WHERE fm.family_id=?
-                  AND p.active=1
-                  AND p.fee_exempt=0
-                ORDER BY fm.position, fm.player_id
-            """, (family_id,)).fetchall()
-
-            # Zachowujemy wszystkie okresy członkostwa.
-            ranges = {}
-            for row in rows:
-                start = row["valid_from"][:7]
-                if row["valid_from"][8:10] != "01":
-                    start = next_month(start)
-
-                created = (row["created_at"] or "2026-12-01")[:7]
-                start = max(start, created)
-
-                end = row["valid_to"][:7] if row["valid_to"] else None
-
-                if end and start > end:
-                    continue
-
-                ranges.setdefault(row["player_id"], []).append({
-                    "start": start,
-                    "end": end,
-                    "position": row["position"],
-                    "first_name": row["first_name"],
-                    "last_name": row["last_name"]
-                })
-
-            if not ranges:
-                raise ValueError(
-                    "Rodzina nie ma aktywnych zawodników uprawnionych do rozliczenia."
-                )
-
-            def membership_for_month(player_id, month):
-                for item in ranges.get(player_id, []):
-                    if item["start"] <= month and (
-                        item["end"] is None or item["end"] >= month
-                    ):
-                        return item
-                return None
-
-            def get_charge_rows():
-                ids = list(ranges)
-                placeholders = ",".join("?" for _ in ids)
-
-                result = db.execute(f"""
-                    SELECT mc.id, mc.player_id, mc.month, mc.amount,
-                           mc.amount - COALESCE(SUM(pa.amount), 0) AS balance
-                    FROM monthly_charges mc
-                    LEFT JOIN payment_allocations pa ON pa.charge_id=mc.id
-                    WHERE mc.player_id IN ({placeholders})
-                    GROUP BY mc.id
-                """, ids).fetchall()
-
-                eligible = []
-                for charge in result:
-                    membership = membership_for_month(
-                        charge["player_id"], charge["month"]
-                    )
-                    if membership:
-                        eligible.append({
-                            "id": charge["id"],
-                            "player_id": charge["player_id"],
-                            "month": charge["month"],
-                            "balance": max(0, int(charge["balance"])),
-                            "position": membership["position"]
-                        })
-
-                return sorted(
-                    eligible,
-                    key=lambda c: (
-                        c["month"], c["position"], c["player_id"]
-                    )
-                )
-
-            first_month = min(
-                item["start"]
-                for player_ranges in ranges.values()
-                for item in player_ranges
+            post_family_payment(
+                db, family_id, amount, payment_date,
+                description, edit_payment_id
             )
-
-            # Najpierw tworzymy naliczenia od początku członkostwa
-            # do miesiąca wpłaty. Nie obejmujemy okresów sprzed rodziny.
-            generated_until = max(first_month, payment_month)
-            month = first_month
-
-            while month <= generated_until:
-                for player_id in ranges:
-                    if membership_for_month(player_id, month):
-                        ensure_monthly_charge(db, player_id, month)
-                month = next_month(month)
-
-            charges = get_charge_rows()
-            outstanding = sum(c["balance"] for c in charges)
-
-            # Jeżeli wpłata przewyższa zaległości, tworzymy przyszłe
-            # naliczenia w ramach okresów członkostwa.
-            attempts = 0
-
-            while outstanding < amount and attempts < 120:
-                month = next_month(generated_until)
-                generated_until = month
-                attempts += 1
-
-                for player_id in ranges:
-                    if membership_for_month(player_id, month):
-                        ensure_monthly_charge(db, player_id, month)
-
-                charges = get_charge_rows()
-                outstanding = sum(c["balance"] for c in charges)
-
-                # Nie generujemy bez końca miesięcy bez składek.
-                if not any(
-                    membership_for_month(pid, next_month(month))
-                    and monthly_fee_for(db, pid, next_month(month)) > 0
-                    for pid in ranges
-                ):
-                    if outstanding < amount:
-                        break
-
-            # Rozdział globalnie: najstarszy miesiąc, potem kolejność dzieci.
-            remaining = amount
-            allocations_by_player = {}
-            allocations = []
-
-            for charge in charges:
-                if remaining <= 0:
-                    break
-
-                allocated = min(remaining, charge["balance"])
-                if allocated <= 0:
-                    continue
-
-                allocations.append({
-                    "player_id": charge["player_id"],
-                    "charge_id": charge["id"],
-                    "amount": allocated
-                })
-
-                allocations_by_player[charge["player_id"]] = (
-                    allocations_by_player.get(charge["player_id"], 0)
-                    + allocated
-                )
-
-                remaining -= allocated
-
-            if not allocations_by_player:
-                raise ValueError(
-                    "Nie znaleziono składek rodzinnych, do których można przypisać wpłatę."
-                )
-
-            # Nadwyżka pozostaje do wykorzystania w kolejnych miesiącach.
-            # Technicznie przypisujemy ją do pierwszego dziecka z rozliczeniem.
-            first_player_id = next(iter(allocations_by_player))
-            allocations_by_player[first_player_id] += remaining
-
-            cursor = db.execute("""
-                INSERT INTO family_payments
-                (family_id, amount, payment_date, description)
-                VALUES (?, ?, ?, ?)
-            """, (family_id, amount, payment_date, description))
-
-            family_payment_id = cursor.lastrowid
-
-            for player_id, child_amount in allocations_by_player.items():
-                player_description = (
-                    f"Wpłata rodzinna #{family_payment_id} – {family['name']}"
-                )
-                if description:
-                    player_description += f": {description}"
-
-                payment_cursor = db.execute("""
-                    INSERT INTO payments
-                    (player_id, amount, payment_date, description)
-                    VALUES (?, ?, ?, ?)
-                """, (
-                    player_id,
-                    child_amount,
-                    payment_date,
-                    player_description
-                ))
-
-                payment_id = payment_cursor.lastrowid
-
-                db.execute("""
-                    INSERT INTO family_payment_parts
-                    (family_payment_id, payment_id, player_id, amount)
-                    VALUES (?, ?, ?, ?)
-                """, (
-                    family_payment_id,
-                    payment_id,
-                    player_id,
-                    child_amount
-                ))
-
-                for allocation in allocations:
-                    if allocation["player_id"] != player_id:
-                        continue
-
-                    db.execute("""
-                        INSERT INTO payment_allocations
-                        (payment_id, charge_id, amount)
-                        VALUES (?, ?, ?)
-                    """, (
-                        payment_id,
-                        allocation["charge_id"],
-                        allocation["amount"]
-                    ))
-
-            saved_total = sum(allocations_by_player.values())
-            if saved_total != amount:
-                raise ValueError("Błąd kontroli sumy wpłaty rodzinnej.")
-
-            new_parts = [
-                {"player_id": player_id, "amount": child_amount}
-                for player_id, child_amount in allocations_by_player.items()
-            ]
-
-            if edit_payment_id is not None:
-                audit_log(
-                    db, "family_payment_update", "family_payment",
-                    family_payment_id,
-                    {
-                        "family_id": family_id,
-                        "family": family["name"],
-                        "before": {
-                            "amount": old_payment["amount"],
-                            "payment_date": old_payment["payment_date"],
-                            "parts": [
-                                {
-                                    "player_id": part["player_id"],
-                                    "amount": part["amount"],
-                                }
-                                for part in old_parts
-                            ],
-                        },
-                        "after": {
-                            "amount": amount,
-                            "payment_date": payment_date,
-                            "parts": new_parts,
-                        },
-                    }
-                )
-            else:
-                audit_log(
-                    db, "family_payment_create", "family_payment",
-                    family_payment_id,
-                    {
-                        "family_id": family_id,
-                        "family": family["name"],
-                        "amount": amount,
-                        "payment_date": payment_date,
-                        "parts": new_parts,
-                    }
-                )
 
         if edit_payment_id is not None:
             flash(
@@ -4791,6 +4645,7 @@ def family_payment_new(family_id):
         flash(f"Nie udało się zapisać wpłaty rodzinnej: {e}", "error")
 
     return redirect(url_for("families"))
+
 
 
 @app.route("/players")
@@ -5725,6 +5580,144 @@ def player_detail(player_id):
     )
 
 
+def post_individual_payment(db, player_id, amount, payment_date, description=""):
+    """Zapisuje wpłatę indywidualną i przypisuje ją do najstarszych należności."""
+    if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
+        raise ValueError("Kwota wpłaty musi być dodatnią liczbą całkowitą groszy.")
+
+    try:
+        parsed_date = datetime.strptime(payment_date, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        raise ValueError("Nieprawidłowa data wpłaty. Wymagany format RRRR-MM-DD.")
+
+    if parsed_date > datetime.now().date():
+        raise ValueError("Data wpłaty nie może być datą przyszłą.")
+
+    player = db.execute("""
+        SELECT id, first_name, last_name, monthly_fee, created_at
+        FROM players
+        WHERE id=?
+    """, (player_id,)).fetchone()
+
+    if not player:
+        raise ValueError("Nie znaleziono zawodnika.")
+
+    fee = int(player["monthly_fee"] or 0)
+    if fee <= 0:
+        raise ValueError(
+            "Składka zawodnika wynosi 0 zł. Nie można automatycznie rozliczyć wpłaty."
+        )
+
+    created = player["created_at"] or "2026-12-01"
+    first_month = max("2027-01", created[:7])
+    payment_month = parsed_date.strftime("%Y-%m")
+
+    if payment_month < first_month:
+        raise ValueError(
+            "Data wpłaty nie może poprzedzać miesiąca dodania zawodnika."
+        )
+
+    def next_month(month):
+        year, number = map(int, month.split("-"))
+        if number == 12:
+            return f"{year + 1:04d}-01"
+        return f"{year:04d}-{number + 1:02d}"
+
+    month = first_month
+    while month <= payment_month:
+        ensure_monthly_charge(db, player_id, month)
+        month = next_month(month)
+
+    attempts = 0
+    while attempts < 120:
+        outstanding = db.execute("""
+            SELECT COALESCE(SUM(
+                mc.amount - COALESCE((
+                    SELECT SUM(pa.amount)
+                    FROM payment_allocations pa
+                    WHERE pa.charge_id = mc.id
+                ), 0)
+            ), 0)
+            FROM monthly_charges mc
+            WHERE mc.player_id = ?
+              AND substr(mc.month, 6, 2) NOT IN ('07', '08')
+        """, (player_id,)).fetchone()[0]
+
+        if outstanding >= amount:
+            break
+
+        last = db.execute("""
+            SELECT MAX(month) FROM monthly_charges
+            WHERE player_id=?
+        """, (player_id,)).fetchone()[0]
+
+        month = next_month(last or payment_month)
+        if monthly_fee_for(db, player_id, month) <= 0:
+            break
+
+        ensure_monthly_charge(db, player_id, month)
+
+        new_last = db.execute("""
+            SELECT MAX(month) FROM monthly_charges
+            WHERE player_id=?
+        """, (player_id,)).fetchone()[0]
+
+        if not new_last or new_last < month:
+            break
+
+        attempts += 1
+
+    cursor = db.execute("""
+        INSERT INTO payments (player_id, amount, payment_date, description)
+        VALUES (?, ?, ?, ?)
+    """, (player_id, amount, payment_date, description))
+
+    payment_id = cursor.lastrowid
+    remaining = amount
+
+    charges = db.execute("""
+        SELECT mc.id, mc.amount - COALESCE((
+            SELECT SUM(pa.amount)
+            FROM payment_allocations pa
+            WHERE pa.charge_id = mc.id
+        ), 0) AS balance
+        FROM monthly_charges mc
+        WHERE mc.player_id = ?
+          AND substr(mc.month, 6, 2) NOT IN ('07', '08')
+        ORDER BY mc.month ASC
+    """, (player_id,)).fetchall()
+
+    for charge in charges:
+        if remaining <= 0:
+            break
+
+        due = max(0, charge["balance"])
+        allocated = min(remaining, due)
+
+        if allocated:
+            db.execute("""
+                INSERT INTO payment_allocations
+                (payment_id, charge_id, amount)
+                VALUES (?, ?, ?)
+            """, (payment_id, charge["id"], allocated))
+            remaining -= allocated
+
+    audit_log(
+        db,
+        "payment_create",
+        "payment",
+        payment_id,
+        {
+            "player_id": player_id,
+            "player": f'{player["first_name"]} {player["last_name"]}',
+            "amount": amount,
+            "payment_date": payment_date,
+        }
+    )
+
+    return payment_id
+
+
 @app.route("/players/<int:player_id>/payments/new", methods=["GET", "POST"])
 def payment_new(player_id):
     player = get_player(player_id)
@@ -5745,105 +5738,15 @@ def payment_new(player_id):
             if parsed_date > datetime.now().date():
                 raise ValueError("Data wpłaty nie może być datą przyszłą.")
 
-            fee = int(player["monthly_fee"] or 0)
-            if fee <= 0:
-                raise ValueError("Składka zawodnika wynosi 0 zł. Nie można automatycznie rozliczyć wpłaty.")
-
-            created = player["created_at"] or "2026-12-01"
-            first_month = max("2027-01", created[:7])
-            payment_month = parsed_date.strftime("%Y-%m")
-            if payment_month < first_month:
-                raise ValueError("Data wpłaty nie może poprzedzać miesiąca dodania zawodnika.")
-
-            def next_month(month):
-                year, number = map(int, month.split("-"))
-                if number == 12:
-                    return f"{year + 1:04d}-01"
-                return f"{year:04d}-{number + 1:02d}"
+            description = request.form.get("description", "").strip()
 
             with connect() as db:
-                month = first_month
-                while month <= payment_month:
-                    ensure_monthly_charge(db, player_id, month)
-                    month = next_month(month)
-
-                # Twórz kolejne miesiące tylko wtedy, gdy mają dodatnią składkę.
-                while True:
-                    outstanding = db.execute("""
-                        SELECT COALESCE(SUM(
-                            mc.amount - COALESCE((
-                                SELECT SUM(pa.amount)
-                                FROM payment_allocations pa
-                                WHERE pa.charge_id = mc.id
-                            ), 0)
-                        ), 0)
-                        FROM monthly_charges mc
-                        WHERE mc.player_id = ?
-                          AND substr(mc.month, 6, 2) NOT IN ('07', '08')
-                    """, (player_id,)).fetchone()[0]
-
-                    if outstanding >= amount:
-                        break
-
-                    last = db.execute("""
-                        SELECT MAX(month) FROM monthly_charges
-                        WHERE player_id=?
-                    """, (player_id,)).fetchone()[0]
-
-                    month = next_month(last or payment_month)
-                    if monthly_fee_for(db, player_id, month) <= 0:
-                        break
-
-                    ensure_monthly_charge(db, player_id, month)
-
-                cursor = db.execute("""
-                    INSERT INTO payments (player_id, amount, payment_date, description)
-                    VALUES (?, ?, ?, ?)
-                """, (
+                post_individual_payment(
+                    db,
                     player_id,
                     amount,
                     payment_date,
-                    request.form.get("description", "").strip()
-                ))
-                payment_id = cursor.lastrowid
-
-                remaining = amount
-                charges = db.execute("""
-                    SELECT mc.id, mc.amount - COALESCE((
-                        SELECT SUM(pa.amount)
-                        FROM payment_allocations pa
-                        WHERE pa.charge_id = mc.id
-                    ), 0) AS balance
-                    FROM monthly_charges mc
-                    WHERE mc.player_id = ?
-                      AND substr(mc.month, 6, 2) NOT IN ('07', '08')
-                    ORDER BY mc.month ASC
-                """, (player_id,)).fetchall()
-
-                for charge in charges:
-                    if remaining <= 0:
-                        break
-                    due = max(0, charge["balance"])
-                    allocated = min(remaining, due)
-                    if allocated:
-                        db.execute("""
-                            INSERT INTO payment_allocations
-                            (payment_id, charge_id, amount)
-                            VALUES (?, ?, ?)
-                        """, (payment_id, charge["id"], allocated))
-                        remaining -= allocated
-
-                audit_log(
-                    db,
-                    "payment_create",
-                    "payment",
-                    payment_id,
-                    {
-                        "player_id": player_id,
-                        "player": f'{player["first_name"]} {player["last_name"]}',
-                        "amount": amount,
-                        "payment_date": payment_date,
-                    }
+                    description
                 )
 
             flash("Wpłata została zapisana i przypisana do najstarszych nierozliczonych miesięcy.", "success")
@@ -5886,6 +5789,25 @@ def payment_edit(player_id, payment_id):
             "error"
         )
         return redirect(url_for("player_detail", player_id=player_id))
+
+    with connect() as db:
+        bank_table_exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bank_transactions'"
+        ).fetchone()
+
+        if bank_table_exists:
+            bank_payment = db.execute(
+                "SELECT id FROM bank_transactions "
+                "WHERE posted_payment_id=? AND posting_status='posted' LIMIT 1",
+                (payment_id,)
+            ).fetchone()
+
+            if bank_payment:
+                flash(
+                    "Nie można zmienić wpłaty zaksięgowanej z importu bankowego.",
+                    "error"
+                )
+                return redirect(url_for("player_detail", player_id=player_id))
 
     if request.method == "POST":
         try:
@@ -6064,6 +5986,24 @@ def payment_delete(player_id, payment_id):
         if family_part:
             flash("Wpłatę rodzinną można usunąć wyłącznie w zakładce Rodziny.", "error")
             return redirect(url_for("player_detail", player_id=player_id))
+
+        bank_table_exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bank_transactions'"
+        ).fetchone()
+
+        if bank_table_exists:
+            bank_payment = db.execute(
+                "SELECT id FROM bank_transactions "
+                "WHERE posted_payment_id=? AND posting_status='posted' LIMIT 1",
+                (payment_id,)
+            ).fetchone()
+
+            if bank_payment:
+                flash(
+                    "Nie można usunąć wpłaty zaksięgowanej z importu bankowego.",
+                    "error"
+                )
+                return redirect(url_for("player_detail", player_id=player_id))
 
         audit_log(
             db,
