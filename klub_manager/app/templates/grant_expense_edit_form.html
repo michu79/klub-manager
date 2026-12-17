@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+    <h1>Edytuj wydatek – {{ grant['name'] }}</h1>
+    <a class="btn btn-secondary" href="{{ url_for('grant_detail', grant_id=grant['id']) }}">Wróć do dotacji</a>
+</div>
+
+<div class="card">
+    <form method="post">
+        <input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
+
+        <div class="form-group">
+            <label for="expense_date">Data wydatku</label>
+            <input type="date" name="expense_date" id="expense_date"
+                   value="{{ expense['expense_date'] }}" required>
+        </div>
+
+        <div class="form-group">
+            <label for="invoice_id">Powiązana faktura (opcjonalnie)</label>
+            <select name="invoice_id" id="invoice_id">
+                <option value="">-- Wydatek bez faktury --</option>
+                {% for invoice in invoices %}
+                <option value="{{ invoice['id'] }}"
+                    {% if expense['invoice_id'] == invoice['id'] %}selected{% endif %}>
+                    {{ invoice['invoice_number'] or 'Bez numeru' }} |
+                    {{ invoice['supplier'] or 'Nieznany dostawca' }} |
+                    {{ '%.2f'|format(invoice['gross_amount'] / 100) }} zł
+                </option>
+                {% endfor %}
+            </select>
+            <small>Powiązanie nie zmienia statusu faktury ani nie oznacza jej jako opłaconej.</small>
+        </div>
+
+        <div class="form-group">
+            <label for="description">Opis wydatku</label>
+            <input type="text" name="description" id="description"
+                   maxlength="500" value="{{ expense['description'] }}" required>
+        </div>
+
+        <div class="form-group">
+            <label for="category">Kategoria</label>
+            <input type="text" name="category" id="category"
+                   maxlength="100" value="{{ expense['category'] or '' }}">
+        </div>
+
+        <div class="form-group">
+            <label for="amount">Kwota (zł)</label>
+            <input type="text" name="amount" id="amount" inputmode="decimal"
+                   value="{{ '%.2f'|format(expense['amount'] / 100) }}" required>
+        </div>
+
+        <button type="submit" class="btn btn-primary">Zapisz zmiany</button>
+    </form>
+</div>
+{% endblock %}

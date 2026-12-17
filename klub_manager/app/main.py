@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.33"
+APP_VERSION = "1.3.34"
 
 @app.context_processor
 def inject_app_version():
@@ -520,7 +520,17 @@ CONTRACTS = os.path.join(DATA, "contracts")
 COACH_PHOTOS = os.path.join(DATA, "coaches_photos")
 COACH_LICENSES = os.path.join(DATA, "coaches_licenses")
 BANK_IMPORTS = os.path.join(DATA, "bank_imports")
+GRANTS = os.path.join(DATA, "grants")
+GRANT_INVOICES = os.path.join(GRANTS, "invoices")
+GRANT_REPORTS = os.path.join(GRANTS, "reports")
+GRANT_ATTACHMENTS = os.path.join(GRANTS, "attachments")
+GRANT_PROOFS = os.path.join(GRANTS, "proofs")
 
+os.makedirs(GRANTS, exist_ok=True)
+os.makedirs(GRANT_INVOICES, exist_ok=True)
+os.makedirs(GRANT_REPORTS, exist_ok=True)
+os.makedirs(GRANT_ATTACHMENTS, exist_ok=True)
+os.makedirs(GRANT_PROOFS, exist_ok=True)
 os.makedirs(BANK_IMPORTS, exist_ok=True)
 os.makedirs(PHOTOS, exist_ok=True)
 os.makedirs(CONTRACTS, exist_ok=True)
@@ -1301,6 +1311,16 @@ def init_db():
             bank_schema_sql = schema_file.read()
 
         db.executescript("BEGIN;\n" + bank_schema_sql + "\nCOMMIT;")
+
+        # Schemat modułu Dotacje i konkursy.
+        grant_schema_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "grant_schema.sql"
+        )
+        with open(grant_schema_path, encoding="utf-8") as schema_file:
+            grant_schema_sql = schema_file.read()
+
+        db.executescript("BEGIN;\n" + grant_schema_sql + "\nCOMMIT;")
 
 
 
@@ -2544,6 +2564,55 @@ def save_photo(file):
     new_name = uuid.uuid4().hex + ext
     file.save(os.path.join(PHOTOS, new_name))
     return new_name
+
+def save_grant_document(file, document_type):
+    """Bezpieczny zapis dokumentów modułu Dotacje i konkursy."""
+    if not file or not file.filename:
+        return None
+
+    directories = {
+        "invoice": GRANT_INVOICES,
+        "report": GRANT_REPORTS,
+        "attachment": GRANT_ATTACHMENTS,
+        "proof": GRANT_PROOFS,
+    }
+
+    if document_type not in directories:
+        raise ValueError("Nieprawidłowy rodzaj dokumentu.")
+
+    original = secure_filename(file.filename)
+    ext = os.path.splitext(original)[1].lower()
+
+    if ext not in (".pdf", ".jpg", ".jpeg", ".png"):
+        raise ValueError("Dokument musi być plikiem PDF, JPG lub PNG.")
+
+    file.stream.seek(0, os.SEEK_END)
+    size = file.stream.tell()
+    file.stream.seek(0)
+
+    if size <= 0 or size > 10 * 1024 * 1024:
+        raise ValueError("Dokument musi mieć maksymalnie 10 MB.")
+
+    header = file.stream.read(12)
+    file.stream.seek(0)
+
+    valid = (
+        (ext == ".pdf" and header.startswith(b"%PDF-"))
+        or (ext in (".jpg", ".jpeg") and header.startswith(bytes([255, 216, 255])))
+        or (ext == ".png" and header.startswith(bytes([137, 80, 78, 71, 13, 10, 26, 10])))
+    )
+
+    if not valid:
+        raise ValueError("Zawartość pliku nie odpowiada jego formatowi.")
+
+    directory = directories[document_type]
+    os.makedirs(directory, exist_ok=True)
+
+    new_name = uuid.uuid4().hex + ext
+    file.save(os.path.join(directory, new_name))
+
+    return new_name, original or ("dokument" + ext)
+
 
 def save_contract(file):
     if not file or not file.filename:
@@ -3935,6 +4004,1254 @@ def club_note_delete(note_id):
 
     flash("Usunięto wpis.")
     return redirect(url_for("club_notes"))
+
+
+@app.route("/dotacje")
+def grants_list():
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    with connect() as db:
+        grants = db.execute("""
+            SELECT g.*,
+                   COALESCE((
+                       SELECT SUM(gi.amount)
+                       FROM grant_income gi
+                       WHERE gi.grant_id = g.id
+                   ), 0) AS total_income
+            FROM grants g
+            ORDER BY
+                CASE WHEN g.status = 'closed' THEN 1 ELSE 0 END,
+                g.application_deadline IS NULL,
+                g.application_deadline,
+                g.id DESC
+        """).fetchall()
+
+    return render_template("grants.html", grants=grants)
+
+
+@app.route("/dotacje/dodaj", methods=["GET", "POST"])
+def grant_add():
+    if session.get("role") != "admin":
+        abort(403)
+
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        if not name:
+            flash("Podaj nazwę dotacji lub konkursu.", "error")
+            return render_template("grant_edit.html", grant=None)
+
+        try:
+            def amount_to_grosze(value):
+                raw = (value or "").strip().replace(",", ".")
+                if not raw:
+                    return 0
+                amount_decimal = Decimal(raw) * 100
+                if not amount_decimal.is_finite() or amount_decimal < 0:
+                    raise ValueError("Kwota musi być prawidłową liczbą nieujemną.")
+                if amount_decimal != amount_decimal.to_integral_value():
+                    raise ValueError("Kwota może mieć maksymalnie dwa miejsca po przecinku.")
+                return int(amount_decimal)
+
+            requested_amount = amount_to_grosze(request.form.get("requested_amount"))
+            project_value = amount_to_grosze(request.form.get("project_value"))
+            awarded_amount = amount_to_grosze(request.form.get("awarded_amount"))
+
+            status = request.form.get("status", "draft")
+            allowed_statuses = {
+                "draft", "submitted", "awarded", "rejected",
+                "in_progress", "settlement", "closed"
+            }
+            if status not in allowed_statuses:
+                raise ValueError("Nieprawidłowy status dotacji.")
+
+            init_db()
+            with connect() as db:
+                now = datetime.now().isoformat(timespec="seconds")
+                cursor = db.execute("""
+                    INSERT INTO grants (
+                        name, organizer, competition_name, description,
+                        application_open_at, application_deadline,
+                        offer_submitted_at, requested_amount, project_value,
+                        awarded_amount, implementation_start, implementation_end,
+                        report_deadline, status, notes, created_at, updated_at,
+                        created_by, updated_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    name,
+                    request.form.get("organizer", "").strip(),
+                    request.form.get("competition_name", "").strip(),
+                    request.form.get("description", "").strip(),
+                    request.form.get("application_open_at") or None,
+                    request.form.get("application_deadline") or None,
+                    request.form.get("offer_submitted_at") or None,
+                    requested_amount,
+                    project_value,
+                    awarded_amount,
+                    request.form.get("implementation_start") or None,
+                    request.form.get("implementation_end") or None,
+                    request.form.get("report_deadline") or None,
+                    status,
+                    request.form.get("notes", "").strip(),
+                    now,
+                    now,
+                    session.get("username", ""),
+                    session.get("username", "")
+                ))
+                grant_id = cursor.lastrowid
+                audit_log(
+                    db, "grant_create", "grant", grant_id,
+                    {"name": name}
+                )
+
+            flash("Dodano dotację lub konkurs.", "success")
+            return redirect(url_for("grants_list"))
+
+        except (ValueError, InvalidOperation) as e:
+            flash(str(e), "error")
+            return render_template("grant_edit.html", grant=None)
+
+    return render_template("grant_edit.html", grant=None)
+
+
+@app.route("/dotacje/<int:grant_id>/edytuj", methods=["GET", "POST"])
+def grant_edit(grant_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+
+    with connect() as db:
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (grant_id,)
+        ).fetchone()
+
+    if not grant:
+        abort(404)
+
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        if not name:
+            flash("Podaj nazwę dotacji lub konkursu.", "error")
+            return render_template("grant_edit.html", grant=request.form)
+
+        try:
+            def amount_to_grosze(value):
+                raw = (value or "").strip().replace(",", ".")
+                if not raw:
+                    return 0
+                amount_decimal = Decimal(raw) * 100
+                if not amount_decimal.is_finite() or amount_decimal < 0:
+                    raise ValueError("Kwota musi być prawidłową liczbą nieujemną.")
+                if amount_decimal != amount_decimal.to_integral_value():
+                    raise ValueError("Kwota może mieć maksymalnie dwa miejsca po przecinku.")
+                return int(amount_decimal)
+
+            requested_amount = amount_to_grosze(request.form.get("requested_amount"))
+            project_value = amount_to_grosze(request.form.get("project_value"))
+            awarded_amount = amount_to_grosze(request.form.get("awarded_amount"))
+
+            status = request.form.get("status", "draft")
+            allowed_statuses = {
+                "draft", "submitted", "awarded", "rejected",
+                "in_progress", "settlement", "closed"
+            }
+            if status not in allowed_statuses:
+                raise ValueError("Nieprawidłowy status dotacji.")
+
+            now = datetime.now().isoformat(timespec="seconds")
+            with connect() as db:
+                db.execute("""
+                    UPDATE grants SET
+                        name = ?, organizer = ?, competition_name = ?,
+                        description = ?, application_open_at = ?,
+                        application_deadline = ?, offer_submitted_at = ?,
+                        requested_amount = ?, project_value = ?,
+                        awarded_amount = ?, implementation_start = ?,
+                        implementation_end = ?, report_deadline = ?,
+                        status = ?, notes = ?, updated_at = ?, updated_by = ?
+                    WHERE id = ?
+                """, (
+                    name,
+                    request.form.get("organizer", "").strip(),
+                    request.form.get("competition_name", "").strip(),
+                    request.form.get("description", "").strip(),
+                    request.form.get("application_open_at") or None,
+                    request.form.get("application_deadline") or None,
+                    request.form.get("offer_submitted_at") or None,
+                    requested_amount,
+                    project_value,
+                    awarded_amount,
+                    request.form.get("implementation_start") or None,
+                    request.form.get("implementation_end") or None,
+                    request.form.get("report_deadline") or None,
+                    status,
+                    request.form.get("notes", "").strip(),
+                    now,
+                    session.get("username", ""),
+                    grant_id
+                ))
+                audit_log(
+                    db, "grant_update", "grant", grant_id,
+                    {"name": name}
+                )
+
+            flash("Zapisano zmiany w dotacji.", "success")
+            return redirect(url_for("grant_detail", grant_id=grant_id))
+
+        except (ValueError, InvalidOperation) as e:
+            flash(str(e), "error")
+            return render_template("grant_edit.html", grant=request.form)
+
+    return render_template("grant_edit.html", grant=grant)
+
+
+@app.route("/dotacje/<int:grant_id>/wplyw", methods=["GET", "POST"])
+def grant_income_add(grant_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+
+    with connect() as db:
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (grant_id,)
+        ).fetchone()
+
+        if not grant:
+            abort(404)
+
+        if request.method == "POST":
+            source = request.form.get("source", "manual")
+            now = datetime.now().isoformat(timespec="seconds")
+
+            try:
+                if source == "bank":
+                    raw_id = request.form.get("bank_transaction_id", "").strip()
+                    if not raw_id.isdigit():
+                        raise ValueError("Wybierz przelew z listy.")
+
+                    transaction = db.execute("""
+                        SELECT bt.*
+                        FROM bank_transactions bt
+                        WHERE bt.id = ?
+                          AND bt.review_status IN ('pending', 'approved')
+                          AND NOT EXISTS (
+                              SELECT 1 FROM grant_income gi
+                              WHERE gi.bank_transaction_id = bt.id
+                          )
+                    """, (int(raw_id),)).fetchone()
+
+                    if not transaction:
+                        raise ValueError(
+                            "Ten przelew jest niedostępny lub został już przypisany."
+                        )
+
+                    received_at = transaction["payment_date"]
+                    amount = transaction["amount"]
+                    description = " | ".join(
+                        part for part in (
+                            transaction["sender_name"],
+                            transaction["title"]
+                        ) if part
+                    )
+
+                    cursor = db.execute("""
+                        INSERT INTO grant_income (
+                            grant_id, received_at, amount, source,
+                            bank_transaction_id, description,
+                            created_at, created_by
+                        )
+                        VALUES (?, ?, ?, 'bank', ?, ?, ?, ?)
+                    """, (
+                        grant_id, received_at, amount,
+                        transaction["id"], description,
+                        now, session.get("username", "")
+                    ))
+
+                elif source == "manual":
+                    received_at = request.form.get("received_at", "").strip()
+                    if not received_at:
+                        raise ValueError("Podaj datę wpływu.")
+
+                    raw_amount = request.form.get("amount", "").strip().replace(",", ".")
+                    amount_decimal = Decimal(raw_amount) * 100
+                    if (
+                        not amount_decimal.is_finite()
+                        or amount_decimal <= 0
+                        or amount_decimal != amount_decimal.to_integral_value()
+                    ):
+                        raise ValueError(
+                            "Kwota musi być dodatnia i mieć maksymalnie dwa miejsca po przecinku."
+                        )
+
+                    amount = int(amount_decimal)
+                    description = request.form.get("description", "").strip()
+
+                    cursor = db.execute("""
+                        INSERT INTO grant_income (
+                            grant_id, received_at, amount, source,
+                            description, created_at, created_by
+                        )
+                        VALUES (?, ?, ?, 'manual', ?, ?, ?)
+                    """, (
+                        grant_id, received_at, amount, description,
+                        now, session.get("username", "")
+                    ))
+                else:
+                    raise ValueError("Nieprawidłowy rodzaj wpływu.")
+
+                audit_log(
+                    db, "grant_income_create", "grant_income",
+                    cursor.lastrowid,
+                    {"grant_id": grant_id, "source": source, "amount": amount}
+                )
+
+                flash("Dodano wpływ do dotacji.", "success")
+                return redirect(url_for("grant_detail", grant_id=grant_id))
+
+            except (ValueError, InvalidOperation) as e:
+                flash(str(e), "error")
+
+        bank_transactions = db.execute("""
+            SELECT bt.*
+            FROM bank_transactions bt
+            WHERE bt.review_status IN ('pending', 'approved')
+              AND NOT EXISTS (
+                  SELECT 1 FROM grant_income gi
+                  WHERE gi.bank_transaction_id = bt.id
+              )
+            ORDER BY bt.payment_date DESC, bt.id DESC
+        """).fetchall()
+
+    return render_template(
+        "grant_income_edit.html",
+        grant=grant,
+        bank_transactions=bank_transactions,
+        today=datetime.now().strftime("%Y-%m-%d")
+    )
+
+
+@app.route("/dotacje/<int:grant_id>/faktura", methods=["GET", "POST"])
+def grant_invoice_add(grant_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    with connect() as db:
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (grant_id,)
+        ).fetchone()
+
+        if not grant:
+            abort(404)
+
+        if request.method == "POST":
+            stored_filename = None
+
+            try:
+                def parse_invoice_amount(raw, required=False):
+                    raw = (raw or "").strip().replace(",", ".")
+                    if not raw:
+                        if required:
+                            raise ValueError("Podaj kwotę brutto.")
+                        return None
+
+                    value = Decimal(raw) * 100
+                    if (
+                        not value.is_finite()
+                        or value < 0
+                        or value != value.to_integral_value()
+                    ):
+                        raise ValueError(
+                            "Kwota musi być nieujemna i mieć maksymalnie dwa miejsca po przecinku."
+                        )
+                    return int(value)
+
+                gross_amount = parse_invoice_amount(
+                    request.form.get("gross_amount"), required=True
+                )
+                net_amount = parse_invoice_amount(
+                    request.form.get("net_amount")
+                )
+
+                invoice_number = request.form.get("invoice_number", "").strip()
+                supplier = request.form.get("supplier", "").strip()
+                issue_date = request.form.get("issue_date", "").strip() or None
+                due_date = request.form.get("due_date", "").strip() or None
+                category = request.form.get("category", "").strip()
+                description = request.form.get("description", "").strip()
+
+                document = request.files.get("document")
+                saved_document = save_grant_document(document, "invoice")
+                if saved_document:
+                    stored_filename, original_filename = saved_document
+                else:
+                    original_filename = None
+
+                now = datetime.now().isoformat(timespec="seconds")
+                cursor = db.execute("""
+                    INSERT INTO grant_invoices (
+                        grant_id, invoice_number, supplier,
+                        issue_date, due_date, gross_amount, net_amount,
+                        description, category, status, stored_filename,
+                        original_filename, created_at, updated_at,
+                        created_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?, ?, ?, ?)
+                """, (
+                    grant_id, invoice_number, supplier,
+                    issue_date, due_date, gross_amount, net_amount,
+                    description, category, stored_filename,
+                    original_filename, now, now,
+                    session.get("username", "")
+                ))
+
+                audit_log(
+                    db, "grant_invoice_create", "grant_invoice",
+                    cursor.lastrowid,
+                    {
+                        "grant_id": grant_id,
+                        "invoice_number": invoice_number,
+                        "gross_amount": gross_amount
+                    }
+                )
+
+                flash("Dodano fakturę do dotacji.", "success")
+                return redirect(url_for("grant_detail", grant_id=grant_id))
+
+            except (ValueError, InvalidOperation, sqlite3.Error) as e:
+                if stored_filename:
+                    try:
+                        os.remove(os.path.join(GRANT_INVOICES, stored_filename))
+                    except OSError:
+                        pass
+
+                if isinstance(e, sqlite3.Error):
+                    flash("Nie udało się zapisać faktury w bazie danych.", "error")
+                else:
+                    flash(str(e), "error")
+
+    return render_template("grant_invoice_edit.html", grant=grant)
+
+
+@app.route("/dotacje/faktura/<int:invoice_id>/edytuj", methods=["GET", "POST"])
+def grant_invoice_edit(invoice_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    old_filename = None
+    new_filename = None
+
+    with connect() as db:
+        invoice = db.execute(
+            "SELECT * FROM grant_invoices WHERE id = ?",
+            (invoice_id,)
+        ).fetchone()
+
+        if not invoice:
+            abort(404)
+
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?",
+            (invoice["grant_id"],)
+        ).fetchone()
+
+        if request.method == "POST":
+            try:
+                def parse_invoice_amount(raw, required=False):
+                    raw = (raw or "").strip().replace(",", ".")
+                    if not raw:
+                        if required:
+                            raise ValueError("Podaj kwotę brutto.")
+                        return None
+                    value = Decimal(raw) * 100
+                    if (
+                        not value.is_finite()
+                        or value < 0
+                        or value != value.to_integral_value()
+                    ):
+                        raise ValueError(
+                            "Kwota musi być nieujemna i mieć maksymalnie dwa miejsca po przecinku."
+                        )
+                    return int(value)
+
+                gross_amount = parse_invoice_amount(
+                    request.form.get("gross_amount"), required=True
+                )
+                net_amount = parse_invoice_amount(
+                    request.form.get("net_amount")
+                )
+
+                status = request.form.get("status", "").strip()
+                if status not in ("unpaid", "paid", "cancelled"):
+                    raise ValueError("Nieprawidłowy status faktury.")
+
+                paid_at = request.form.get("paid_at", "").strip() or None
+                if status == "paid" and not paid_at:
+                    paid_at = datetime.now().strftime("%Y-%m-%d")
+                if status != "paid":
+                    paid_at = None
+
+                document = request.files.get("document")
+                saved_document = save_grant_document(document, "invoice")
+                stored_filename = invoice["stored_filename"]
+                original_filename = invoice["original_filename"]
+
+                if saved_document:
+                    new_filename, original_filename = saved_document
+                    stored_filename = new_filename
+                    old_filename = invoice["stored_filename"]
+
+                now = datetime.now().isoformat(timespec="seconds")
+
+                db.execute("""
+                    UPDATE grant_invoices
+                    SET invoice_number = ?,
+                        supplier = ?,
+                        issue_date = ?,
+                        due_date = ?,
+                        gross_amount = ?,
+                        net_amount = ?,
+                        description = ?,
+                        category = ?,
+                        status = ?,
+                        paid_at = ?,
+                        stored_filename = ?,
+                        original_filename = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                """, (
+                    request.form.get("invoice_number", "").strip(),
+                    request.form.get("supplier", "").strip(),
+                    request.form.get("issue_date", "").strip() or None,
+                    request.form.get("due_date", "").strip() or None,
+                    gross_amount,
+                    net_amount,
+                    request.form.get("description", "").strip(),
+                    request.form.get("category", "").strip(),
+                    status,
+                    paid_at,
+                    stored_filename,
+                    original_filename,
+                    now,
+                    invoice_id
+                ))
+
+                audit_log(
+                    db, "grant_invoice_update", "grant_invoice",
+                    invoice_id,
+                    {
+                        "grant_id": invoice["grant_id"],
+                        "invoice_number": request.form.get("invoice_number", "").strip(),
+                        "status": status,
+                        "gross_amount": gross_amount
+                    }
+                )
+
+                flash("Zapisano zmiany faktury.", "success")
+            except (ValueError, InvalidOperation, sqlite3.Error) as e:
+                if new_filename:
+                    try:
+                        os.remove(os.path.join(GRANT_INVOICES, new_filename))
+                    except OSError:
+                        pass
+                if isinstance(e, sqlite3.Error):
+                    flash("Nie udało się zapisać zmian faktury w bazie danych.", "error")
+                else:
+                    flash(str(e), "error")
+                return render_template(
+                    "grant_invoice_edit.html",
+                    grant=grant,
+                    invoice=invoice
+                )
+
+    if old_filename:
+        try:
+            os.remove(os.path.join(GRANT_INVOICES, old_filename))
+        except OSError:
+            pass
+
+    return redirect(url_for("grant_detail", grant_id=grant["id"]))
+
+
+@app.route("/dotacje/<int:grant_id>/wydatek", methods=["GET", "POST"])
+def grant_expense_add(grant_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+
+    with connect() as db:
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (grant_id,)
+        ).fetchone()
+
+        if not grant:
+            abort(404)
+
+        if request.method == "POST":
+            try:
+                expense_date = request.form.get("expense_date", "").strip()
+                description = request.form.get("description", "").strip()
+                category = request.form.get("category", "").strip()
+                raw_amount = request.form.get("amount", "").strip().replace(",", ".")
+
+                if not expense_date:
+                    raise ValueError("Podaj datę wydatku.")
+                if not description:
+                    raise ValueError("Podaj opis wydatku.")
+
+                amount_decimal = Decimal(raw_amount) * 100
+                if (
+                    not amount_decimal.is_finite()
+                    or amount_decimal <= 0
+                    or amount_decimal != amount_decimal.to_integral_value()
+                ):
+                    raise ValueError(
+                        "Kwota musi być dodatnia i mieć maksymalnie dwa miejsca po przecinku."
+                    )
+
+                amount = int(amount_decimal)
+                raw_invoice_id = request.form.get("invoice_id", "").strip()
+                invoice_id = None
+
+                if raw_invoice_id:
+                    if not raw_invoice_id.isdigit():
+                        raise ValueError("Nieprawidłowa faktura.")
+
+                    invoice_id = int(raw_invoice_id)
+                    invoice = db.execute("""
+                        SELECT id
+                        FROM grant_invoices
+                        WHERE id = ?
+                          AND grant_id = ?
+                          AND status != 'cancelled'
+                    """, (invoice_id, grant_id)).fetchone()
+
+                    if not invoice:
+                        raise ValueError(
+                            "Wybrana faktura nie istnieje, należy do innej dotacji lub jest anulowana."
+                        )
+
+                now = datetime.now().isoformat(timespec="seconds")
+                cursor = db.execute("""
+                    INSERT INTO grant_expenses (
+                        grant_id, invoice_id, expense_date,
+                        description, category, amount,
+                        created_at, created_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    grant_id, invoice_id, expense_date,
+                    description, category, amount,
+                    now, session.get("username", "")
+                ))
+
+                audit_log(
+                    db, "grant_expense_create", "grant_expense",
+                    cursor.lastrowid,
+                    {
+                        "grant_id": grant_id,
+                        "invoice_id": invoice_id,
+                        "amount": amount,
+                        "description": description
+                    }
+                )
+
+                flash("Dodano wydatek do dotacji.", "success")
+                return redirect(url_for("grant_detail", grant_id=grant_id))
+
+            except (ValueError, InvalidOperation, sqlite3.Error) as e:
+                if isinstance(e, sqlite3.Error):
+                    flash("Nie udało się zapisać wydatku w bazie danych.", "error")
+                else:
+                    flash(str(e), "error")
+
+        invoices = db.execute("""
+            SELECT id, invoice_number, supplier, gross_amount
+            FROM grant_invoices
+            WHERE grant_id = ? AND status != 'cancelled'
+            ORDER BY issue_date DESC, id DESC
+        """, (grant_id,)).fetchall()
+
+    return render_template(
+        "grant_expense_edit.html",
+        grant=grant,
+        invoices=invoices,
+        today=datetime.now().strftime("%Y-%m-%d")
+    )
+
+
+@app.route("/dotacje/wydatek/<int:expense_id>/edytuj", methods=["GET", "POST"])
+def grant_expense_edit(expense_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+
+    with connect() as db:
+        expense = db.execute("""
+            SELECT e.*, g.name AS grant_name
+            FROM grant_expenses e
+            JOIN grants g ON g.id = e.grant_id
+            WHERE e.id = ?
+        """, (expense_id,)).fetchone()
+
+        if not expense:
+            abort(404)
+
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (expense["grant_id"],)
+        ).fetchone()
+
+        if request.method == "POST":
+            try:
+                expense_date = request.form.get("expense_date", "").strip()
+                description = request.form.get("description", "").strip()
+                category = request.form.get("category", "").strip()
+                raw_amount = request.form.get("amount", "").strip().replace(",", ".")
+
+                if not expense_date:
+                    raise ValueError("Podaj datę wydatku.")
+                if not description:
+                    raise ValueError("Podaj opis wydatku.")
+
+                amount_decimal = Decimal(raw_amount) * 100
+                if (
+                    not amount_decimal.is_finite()
+                    or amount_decimal <= 0
+                    or amount_decimal != amount_decimal.to_integral_value()
+                ):
+                    raise ValueError(
+                        "Kwota musi być dodatnia i mieć maksymalnie dwa miejsca po przecinku."
+                    )
+
+                amount = int(amount_decimal)
+                raw_invoice_id = request.form.get("invoice_id", "").strip()
+                invoice_id = None
+
+                if raw_invoice_id:
+                    if not raw_invoice_id.isdigit():
+                        raise ValueError("Nieprawidłowa faktura.")
+
+                    invoice_id = int(raw_invoice_id)
+                    invoice = db.execute("""
+                        SELECT id
+                        FROM grant_invoices
+                        WHERE id = ?
+                          AND grant_id = ?
+                          AND status != 'cancelled'
+                    """, (invoice_id, expense["grant_id"])).fetchone()
+
+                    if not invoice:
+                        raise ValueError(
+                            "Wybrana faktura nie istnieje, należy do innej dotacji lub jest anulowana."
+                        )
+
+                now = datetime.now().isoformat(timespec="seconds")
+                db.execute("""
+                    UPDATE grant_expenses
+                    SET invoice_id = ?,
+                        expense_date = ?,
+                        description = ?,
+                        category = ?,
+                        amount = ?
+                    WHERE id = ?
+                """, (
+                    invoice_id, expense_date, description,
+                    category, amount, expense_id
+                ))
+
+                audit_log(
+                    db, "grant_expense_update", "grant_expense",
+                    expense_id,
+                    {
+                        "grant_id": expense["grant_id"],
+                        "invoice_id": invoice_id,
+                        "amount": amount,
+                        "description": description
+                    }
+                )
+
+                flash("Zapisano zmiany wydatku.", "success")
+                return redirect(url_for(
+                    "grant_detail", grant_id=expense["grant_id"]
+                ))
+
+            except (ValueError, InvalidOperation, sqlite3.Error) as e:
+                if isinstance(e, sqlite3.Error):
+                    flash("Nie udało się zapisać zmian wydatku.", "error")
+                else:
+                    flash(str(e), "error")
+
+                expense = dict(expense)
+                expense.update({
+                    "expense_date": request.form.get("expense_date", ""),
+                    "description": request.form.get("description", ""),
+                    "category": request.form.get("category", ""),
+                    "amount": int(amount_decimal) if "amount_decimal" in locals()
+                              and amount_decimal.is_finite()
+                              and amount_decimal >= 0
+                              else expense["amount"],
+                    "invoice_id": request.form.get("invoice_id") or None
+                })
+
+        invoices = db.execute("""
+            SELECT id, invoice_number, supplier, gross_amount
+            FROM grant_invoices
+            WHERE grant_id = ? AND status != 'cancelled'
+            ORDER BY issue_date DESC, id DESC
+        """, (expense["grant_id"],)).fetchall()
+
+    return render_template(
+        "grant_expense_edit_form.html",
+        grant=grant,
+        expense=expense,
+        invoices=invoices
+    )
+
+
+@app.route("/dotacje/wydatek/<int:expense_id>/usun", methods=["POST"])
+def grant_expense_delete(expense_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+
+    with connect() as db:
+        expense = db.execute(
+            "SELECT * FROM grant_expenses WHERE id = ?", (expense_id,)
+        ).fetchone()
+
+        if not expense:
+            abort(404)
+
+        grant_id = expense["grant_id"]
+
+        audit_log(
+            db, "grant_expense_delete", "grant_expense",
+            expense_id,
+            {
+                "grant_id": grant_id,
+                "invoice_id": expense["invoice_id"],
+                "expense_date": expense["expense_date"],
+                "description": expense["description"],
+                "category": expense["category"],
+                "amount": expense["amount"]
+            }
+        )
+
+        db.execute(
+            "DELETE FROM grant_expenses WHERE id = ?", (expense_id,)
+        )
+
+    flash("Usunięto wydatek.", "success")
+    return redirect(url_for("grant_detail", grant_id=grant_id))
+
+
+@app.route("/dotacje/faktura/<int:invoice_id>/pobierz")
+def grant_invoice_download(invoice_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    with connect() as db:
+        invoice = db.execute("""
+            SELECT stored_filename, original_filename
+            FROM grant_invoices
+            WHERE id = ?
+        """, (invoice_id,)).fetchone()
+
+    if not invoice or not invoice["stored_filename"]:
+        abort(404)
+
+    return send_from_directory(
+        GRANT_INVOICES,
+        invoice["stored_filename"],
+        as_attachment=True,
+        download_name=invoice["original_filename"] or "faktura"
+    )
+
+
+@app.route("/dotacje/<int:grant_id>/sprawozdanie", methods=["GET", "POST"])
+def grant_report_add(grant_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    with connect() as db:
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (grant_id,)
+        ).fetchone()
+
+        if not grant:
+            abort(404)
+
+        if request.method == "POST":
+            stored_filename = None
+            confirmation_filename = None
+
+            try:
+                report_type = request.form.get("report_type", "final").strip()
+                if report_type not in (
+                    "partial", "final", "correction", "supplement"
+                ):
+                    raise ValueError("Nieprawidłowy rodzaj sprawozdania.")
+
+                status = request.form.get("status", "to_prepare").strip()
+                if status not in (
+                    "to_prepare", "in_progress", "submitted",
+                    "accepted", "correction_required"
+                ):
+                    raise ValueError("Nieprawidłowy status sprawozdania.")
+
+                title = request.form.get("title", "").strip()
+                if not title:
+                    raise ValueError("Podaj nazwę sprawozdania.")
+
+                due_date = request.form.get("due_date", "").strip() or None
+                submitted_at = request.form.get("submitted_at", "").strip() or None
+                information = request.form.get("information", "").strip()
+
+                saved_report = save_grant_document(
+                    request.files.get("report_file"), "report"
+                )
+                if saved_report:
+                    stored_filename, original_filename = saved_report
+                else:
+                    original_filename = None
+
+                saved_confirmation = save_grant_document(
+                    request.files.get("confirmation_file"), "proof"
+                )
+                if saved_confirmation:
+                    confirmation_filename, confirmation_original_filename = saved_confirmation
+                else:
+                    confirmation_original_filename = None
+
+                now = datetime.now().isoformat(timespec="seconds")
+                cursor = db.execute("""
+                    INSERT INTO grant_reports (
+                        grant_id, report_type, title, due_date, submitted_at,
+                        status, information, stored_filename, original_filename,
+                        confirmation_filename, confirmation_original_filename,
+                        created_at, updated_at, created_by, updated_by
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    grant_id, report_type, title, due_date, submitted_at,
+                    status, information, stored_filename, original_filename,
+                    confirmation_filename, confirmation_original_filename,
+                    now, now, session.get("username", ""),
+                    session.get("username", "")
+                ))
+
+                audit_log(
+                    db, "grant_report_create", "grant_report",
+                    cursor.lastrowid,
+                    {
+                        "grant_id": grant_id,
+                        "title": title,
+                        "report_type": report_type,
+                        "status": status
+                    }
+                )
+
+                flash("Dodano sprawozdanie.", "success")
+                return redirect(url_for("grant_detail", grant_id=grant_id))
+
+            except (ValueError, sqlite3.Error) as e:
+                for directory, filename in (
+                    (GRANT_REPORTS, stored_filename),
+                    (GRANT_PROOFS, confirmation_filename)
+                ):
+                    if filename:
+                        try:
+                            os.remove(os.path.join(directory, filename))
+                        except OSError:
+                            pass
+
+                if isinstance(e, sqlite3.Error):
+                    flash("Nie udało się zapisać sprawozdania w bazie danych.", "error")
+                else:
+                    flash(str(e), "error")
+
+    return render_template(
+        "grant_report_edit.html", grant=grant, report=None
+    )
+
+
+@app.route("/dotacje/sprawozdanie/<int:report_id>/edytuj", methods=["GET", "POST"])
+def grant_report_edit(report_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    old_report_filename = None
+    old_confirmation_filename = None
+    new_report_filename = None
+    new_confirmation_filename = None
+
+    with connect() as db:
+        report = db.execute(
+            "SELECT * FROM grant_reports WHERE id = ?", (report_id,)
+        ).fetchone()
+
+        if not report:
+            abort(404)
+
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (report["grant_id"],)
+        ).fetchone()
+
+        if request.method == "POST":
+            try:
+                report_type = request.form.get("report_type", "").strip()
+                if report_type not in (
+                    "partial", "final", "correction", "supplement"
+                ):
+                    raise ValueError("Nieprawidłowy rodzaj sprawozdania.")
+
+                status = request.form.get("status", "").strip()
+                if status not in (
+                    "to_prepare", "in_progress", "submitted",
+                    "accepted", "correction_required"
+                ):
+                    raise ValueError("Nieprawidłowy status sprawozdania.")
+
+                title = request.form.get("title", "").strip()
+                if not title:
+                    raise ValueError("Podaj nazwę sprawozdania.")
+
+                due_date = request.form.get("due_date", "").strip() or None
+                submitted_at = request.form.get("submitted_at", "").strip() or None
+                information = request.form.get("information", "").strip()
+
+                stored_filename = report["stored_filename"]
+                original_filename = report["original_filename"]
+                confirmation_filename = report["confirmation_filename"]
+                confirmation_original_filename = report["confirmation_original_filename"]
+
+                saved_report = save_grant_document(
+                    request.files.get("report_file"), "report"
+                )
+                if saved_report:
+                    new_report_filename, new_original = saved_report
+                    old_report_filename = stored_filename
+                    stored_filename = new_report_filename
+                    original_filename = new_original
+
+                saved_confirmation = save_grant_document(
+                    request.files.get("confirmation_file"), "proof"
+                )
+                if saved_confirmation:
+                    new_confirmation_filename, new_confirmation_original = saved_confirmation
+                    old_confirmation_filename = confirmation_filename
+                    confirmation_filename = new_confirmation_filename
+                    confirmation_original_filename = new_confirmation_original
+
+                now = datetime.now().isoformat(timespec="seconds")
+
+                db.execute("""
+                    UPDATE grant_reports
+                    SET report_type = ?,
+                        title = ?,
+                        due_date = ?,
+                        submitted_at = ?,
+                        status = ?,
+                        information = ?,
+                        stored_filename = ?,
+                        original_filename = ?,
+                        confirmation_filename = ?,
+                        confirmation_original_filename = ?,
+                        updated_at = ?,
+                        updated_by = ?
+                    WHERE id = ?
+                """, (
+                    report_type, title, due_date, submitted_at,
+                    status, information, stored_filename, original_filename,
+                    confirmation_filename, confirmation_original_filename,
+                    now, session.get("username", ""), report_id
+                ))
+
+                audit_log(
+                    db, "grant_report_update", "grant_report",
+                    report_id,
+                    {
+                        "grant_id": report["grant_id"],
+                        "title": title,
+                        "report_type": report_type,
+                        "status": status
+                    }
+                )
+
+                flash("Zapisano zmiany sprawozdania.", "success")
+
+            except (ValueError, sqlite3.Error) as e:
+                db.rollback()
+
+                for directory, filename in (
+                    (GRANT_REPORTS, new_report_filename),
+                    (GRANT_PROOFS, new_confirmation_filename)
+                ):
+                    if filename:
+                        try:
+                            os.remove(os.path.join(directory, filename))
+                        except OSError:
+                            pass
+
+                if isinstance(e, sqlite3.Error):
+                    flash("Nie udało się zapisać zmian sprawozdania.", "error")
+                else:
+                    flash(str(e), "error")
+
+                return render_template(
+                    "grant_report_edit.html",
+                    grant=grant,
+                    report=report
+                )
+
+    for directory, filename in (
+        (GRANT_REPORTS, old_report_filename),
+        (GRANT_PROOFS, old_confirmation_filename)
+    ):
+        if filename:
+            try:
+                os.remove(os.path.join(directory, filename))
+            except OSError:
+                pass
+
+    return redirect(url_for("grant_detail", grant_id=grant["id"]))
+
+
+@app.route("/dotacje/sprawozdanie/<int:report_id>/pobierz")
+def grant_report_download(report_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    with connect() as db:
+        report = db.execute(
+            "SELECT stored_filename, original_filename "
+            "FROM grant_reports WHERE id = ?",
+            (report_id,)
+        ).fetchone()
+
+    if not report or not report["stored_filename"]:
+        abort(404)
+
+    return send_from_directory(
+        GRANT_REPORTS,
+        report["stored_filename"],
+        as_attachment=True,
+        download_name=report["original_filename"] or report["stored_filename"]
+    )
+
+
+@app.route("/dotacje/sprawozdanie/<int:report_id>/potwierdzenie")
+def grant_report_confirmation_download(report_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    with connect() as db:
+        report = db.execute(
+            "SELECT confirmation_filename, confirmation_original_filename "
+            "FROM grant_reports WHERE id = ?",
+            (report_id,)
+        ).fetchone()
+
+    if not report or not report["confirmation_filename"]:
+        abort(404)
+
+    return send_from_directory(
+        GRANT_PROOFS,
+        report["confirmation_filename"],
+        as_attachment=True,
+        download_name=(
+            report["confirmation_original_filename"]
+            or report["confirmation_filename"]
+        )
+    )
+
+
+@app.route("/dotacje/<int:grant_id>")
+def grant_detail(grant_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    with connect() as db:
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (grant_id,)
+        ).fetchone()
+
+        if not grant:
+            abort(404)
+
+        income = db.execute("""
+            SELECT * FROM grant_income
+            WHERE grant_id = ?
+            ORDER BY received_at DESC, id DESC
+        """, (grant_id,)).fetchall()
+
+        invoices = db.execute("""
+            SELECT * FROM grant_invoices
+            WHERE grant_id = ?
+            ORDER BY issue_date DESC, id DESC
+        """, (grant_id,)).fetchall()
+
+        expenses = db.execute("""
+            SELECT e.*, i.invoice_number
+            FROM grant_expenses e
+            LEFT JOIN grant_invoices i ON i.id = e.invoice_id
+            WHERE e.grant_id = ?
+            ORDER BY e.expense_date DESC, e.id DESC
+        """, (grant_id,)).fetchall()
+
+        reports = db.execute("""
+            SELECT * FROM grant_reports
+            WHERE grant_id = ?
+            ORDER BY due_date, id
+        """, (grant_id,)).fetchall()
+
+        attachments = db.execute("""
+            SELECT * FROM grant_attachments
+            WHERE grant_id = ?
+            ORDER BY uploaded_at DESC, id DESC
+        """, (grant_id,)).fetchall()
+
+        reminders = db.execute("""
+            SELECT * FROM grant_reminders
+            WHERE grant_id = ?
+            ORDER BY remind_on, id
+        """, (grant_id,)).fetchall()
+
+        totals = db.execute("""
+            SELECT
+                COALESCE((SELECT SUM(amount) FROM grant_income
+                          WHERE grant_id = ?), 0) AS total_income,
+                COALESCE((SELECT SUM(gross_amount) FROM grant_invoices
+                          WHERE grant_id = ? AND status != 'cancelled'), 0) AS total_invoices,
+                COALESCE((SELECT SUM(amount) FROM grant_expenses
+                          WHERE grant_id = ?), 0) AS total_expenses
+        """, (grant_id, grant_id, grant_id)).fetchone()
+
+    return render_template(
+        "grant_detail.html",
+        grant=grant,
+        income=income,
+        invoices=invoices,
+        expenses=expenses,
+        reports=reports,
+        attachments=attachments,
+        reminders=reminders,
+        totals=totals
+    )
 
 
 @app.route("/")

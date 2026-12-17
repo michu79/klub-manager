@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card">
+<h2>{% if report and report['id'] %}Edytuj sprawozdanie{% else %}Dodaj sprawozdanie{% endif %}</h2>
+<p class="muted">{{ grant['name'] }}</p>
+
+<form method="post" enctype="multipart/form-data">
+<input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
+
+<label>Rodzaj sprawozdania</label>
+<select name="report_type" required>
+<option value="partial" {% if report and report['report_type'] == 'partial' %}selected{% endif %}>Częściowe</option>
+<option value="final" {% if report and report['report_type'] == 'final' %}selected{% endif %}>Końcowe</option>
+<option value="correction" {% if report and report['report_type'] == 'correction' %}selected{% endif %}>Korekta</option>
+<option value="supplement" {% if report and report['report_type'] == 'supplement' %}selected{% endif %}>Uzupełnienie</option>
+</select>
+
+<label>Nazwa sprawozdania</label>
+<input type="text" name="title" required maxlength="200" value="{{ report['title'] if report else '' }}">
+
+<div class="grid grid-2">
+<div>
+<label>Termin złożenia</label>
+<input type="date" name="due_date" value="{{ report['due_date'] if report else '' }}">
+</div>
+<div>
+<label>Data faktycznego złożenia</label>
+<input type="date" name="submitted_at" value="{{ report['submitted_at'] if report else '' }}">
+</div>
+</div>
+
+<label>Status</label>
+<select name="status" required>
+<option value="to_prepare" {% if not report or report['status'] == 'to_prepare' %}selected{% endif %}>Do przygotowania</option>
+<option value="in_progress" {% if report and report['status'] == 'in_progress' %}selected{% endif %}>W trakcie przygotowania</option>
+<option value="submitted" {% if report and report['status'] == 'submitted' %}selected{% endif %}>Złożone</option>
+<option value="accepted" {% if report and report['status'] == 'accepted' %}selected{% endif %}>Zaakceptowane</option>
+<option value="correction_required" {% if report and report['status'] == 'correction_required' %}selected{% endif %}>Wymaga korekty</option>
+</select>
+
+<label>Informacje i wymagane dokumenty</label>
+<textarea name="information" rows="6">{{ report['information'] if report else '' }}</textarea>
+
+<hr>
+<h3>Dokument sprawozdania</h3>
+{% if report and report['stored_filename'] %}
+<p>Aktualny dokument:
+<a href="{{ url_for('grant_report_download', report_id=report['id']) }}">{{ report['original_filename'] or 'Pobierz dokument' }}</a>
+</p>
+{% endif %}
+<label>Wybierz plik PDF, JPG lub PNG (maks. 10 MB)</label>
+<input type="file" name="report_file" accept=".pdf,.jpg,.jpeg,.png">
+
+<hr>
+<h3>Potwierdzenie złożenia</h3>
+{% if report and report['confirmation_filename'] %}
+<p>Aktualne potwierdzenie:
+<a href="{{ url_for('grant_report_confirmation_download', report_id=report['id']) }}">{{ report['confirmation_original_filename'] or 'Pobierz potwierdzenie' }}</a>
+</p>
+{% endif %}
+<label>Wybierz potwierdzenie PDF, JPG lub PNG (maks. 10 MB)</label>
+<input type="file" name="confirmation_file" accept=".pdf,.jpg,.jpeg,.png">
+
+<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px">
+<button type="submit" class="btn btn-primary">Zapisz sprawozdanie</button>
+<a class="btn btn-secondary" href="{{ url_for('grant_detail', grant_id=grant['id']) }}">Anuluj</a>
+</div>
+</form>
+</div>
+{% endblock %}

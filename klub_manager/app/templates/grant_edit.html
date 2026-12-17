@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+    <h1>🏆 {{ "Edytuj dotację lub konkurs" if grant else "Dodaj dotację lub konkurs" }}</h1>
+</div>
+
+<div class="card">
+    <form method="post">
+        <input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
+
+        <h3>Podstawowe informacje</h3>
+
+        <label>Nazwa dotacji / konkursu *</label>
+        <input type="text" name="name" required value="{{ grant.get('name', '') if grant else '' }}">
+
+        <label>Organizator</label>
+        <input type="text" name="organizer" value="{{ grant.get('organizer', '') if grant else '' }}">
+
+        <label>Nazwa programu / konkursu</label>
+        <input type="text" name="competition_name" value="{{ grant.get('competition_name', '') if grant else '' }}">
+
+        <label>Opis</label>
+        <textarea name="description" rows="4">{{ grant.get('description', '') if grant else '' }}</textarea>
+
+        <h3>Terminy</h3>
+
+        <label>Otwarcie naboru</label>
+        <input type="date" name="application_open_at" value="{{ grant.get('application_open_at', '') if grant else '' }}">
+
+        <label>Termin składania wniosków</label>
+        <input type="date" name="application_deadline" value="{{ grant.get('application_deadline', '') if grant else '' }}">
+
+        <label>Data złożenia oferty</label>
+        <input type="date" name="offer_submitted_at" value="{{ grant.get('offer_submitted_at', '') if grant else '' }}">
+
+        <h3>Kwoty (zł)</h3>
+
+        <label>Wnioskowana kwota</label>
+        <input type="number" name="requested_amount" min="0" step="0.01"
+               value="{{ '%.2f'|format(grant.get('requested_amount', 0) / 100) if grant else '' }}">
+
+        <label>Wartość całego projektu</label>
+        <input type="number" name="project_value" min="0" step="0.01"
+               value="{{ '%.2f'|format(grant.get('project_value', 0) / 100) if grant else '' }}">
+
+        <label>Przyznana kwota</label>
+        <input type="number" name="awarded_amount" min="0" step="0.01"
+               value="{{ '%.2f'|format(grant.get('awarded_amount', 0) / 100) if grant else '' }}">
+
+        <h3>Realizacja i rozliczenie</h3>
+
+        <label>Rozpoczęcie realizacji</label>
+        <input type="date" name="implementation_start" value="{{ grant.get('implementation_start', '') if grant else '' }}">
+
+        <label>Zakończenie realizacji</label>
+        <input type="date" name="implementation_end" value="{{ grant.get('implementation_end', '') if grant else '' }}">
+
+        <label>Termin sprawozdania</label>
+        <input type="date" name="report_deadline" value="{{ grant.get('report_deadline', '') if grant else '' }}">
+
+        <label>Status</label>
+        {% set current_status = grant.get('status', 'draft') if grant else 'draft' %}
+        <select name="status">
+            <option value="draft" {{ 'selected' if current_status == 'draft' else '' }}>Przygotowywana</option>
+            <option value="submitted" {{ 'selected' if current_status == 'submitted' else '' }}>Złożona</option>
+            <option value="awarded" {{ 'selected' if current_status == 'awarded' else '' }}>Przyznana</option>
+            <option value="rejected" {{ 'selected' if current_status == 'rejected' else '' }}>Odrzucona</option>
+            <option value="in_progress" {{ 'selected' if current_status == 'in_progress' else '' }}>W realizacji</option>
+            <option value="settlement" {{ 'selected' if current_status == 'settlement' else '' }}>Rozliczana</option>
+            <option value="closed" {{ 'selected' if current_status == 'closed' else '' }}>Zamknięta</option>
+        </select>
+
+        <label>Notatki</label>
+        <textarea name="notes" rows="4">{{ grant.get('notes', '') if grant else '' }}</textarea>
+
+        <div style="margin-top: 20px;">
+            <button type="submit" class="btn btn-primary">
+                {{ "Zapisz zmiany" if grant else "Zapisz dotację" }}
+            </button>
+            <a href="{{ url_for('grant_detail', grant_id=grant['id']) if grant and grant.get('id') else url_for('grants_list') }}" class="btn">Anuluj</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

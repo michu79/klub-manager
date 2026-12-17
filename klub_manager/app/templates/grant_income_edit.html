@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Dodaj wpływ – {{ grant['name'] }}</h1>
+    <a class="btn btn-secondary" href="{{ url_for('grant_detail', grant_id=grant['id']) }}">Wróć do dotacji</a>
+</div>
+
+<div class="card">
+    <form method="post">
+        <input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
+
+        <div class="form-group">
+            <label for="source">Rodzaj wpływu</label>
+            <select name="source" id="source" required>
+                <option value="manual">Wpływ wpisany ręcznie</option>
+                <option value="bank">Przelew z importu bankowego</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="received_at">Data wpływu (tylko przy wpisie ręcznym)</label>
+            <input type="date" name="received_at" id="received_at" value="{{ today }}">
+        </div>
+
+        <div class="form-group">
+            <label for="amount">Kwota (zł, tylko przy wpisie ręcznym)</label>
+            <input type="text" name="amount" id="amount" inputmode="decimal" placeholder="np. 2500,00">
+        </div>
+
+        <div class="form-group">
+            <label for="description">Opis / tytuł przelewu</label>
+            <input type="text" name="description" id="description" maxlength="500">
+        </div>
+
+        <div class="form-group">
+            <label for="bank_transaction_id">Transakcja bankowa</label>
+            <select name="bank_transaction_id" id="bank_transaction_id">
+                <option value="">-- Wybierz przelew --</option>
+                {% for transaction in bank_transactions %}
+                <option value="{{ transaction['id'] }}">
+                    {{ transaction['payment_date'] }} |
+                    {{ "%.2f"|format(transaction['amount'] / 100) }} zł |
+                    {{ transaction['sender_name'] or 'Nieznany nadawca' }} |
+                    {{ transaction['title'] or 'Brak tytułu' }}
+                </option>
+                {% endfor %}
+            </select>
+            <small>Lista zawiera tylko przelewy niebędące duplikatami i niepowiązane jeszcze z dotacją.</small>
+        </div>
+
+        <button type="submit" class="btn btn-primary">Zapisz wpływ</button>
+    </form>
+</div>
+{% endblock %}

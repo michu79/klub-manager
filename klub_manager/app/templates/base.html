@@ -127,6 +127,12 @@ h2{font-size:23px}
 <a href="{{ url_for('users') }}">Zarządzanie kontami</a>
 </div>
 </details>
+<details class="nav-group">
+<summary>🏆 DOTACJE I KONKURSY</summary>
+<div class="nav-links">
+<a href="{{ url_for('grants_list') }}">Lista dotacji i konkursów</a>
+</div>
+</details>
 {% endif %}
 <form method="post" action="{{ url_for('logout') }}" class="nav-logout">
 <input type="hidden" name="_csrf" value="{{ csrf_token }}">

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+    <h1>🏆 Dotacje i konkursy</h1>
+    <p>Rejestr konkursów, złożonych ofert i przyznanych środków klubowych.</p>
+    <p>
+        <a href="{{ url_for('grant_add') }}" class="btn btn-primary">
+            + Dodaj dotację lub konkurs
+        </a>
+    </p>
+</div>
+
+<section class="card">
+    <h2>Lista dotacji i konkursów</h2>
+
+    {% if grants %}
+    <div style="overflow-x:auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Nazwa konkursu</th>
+                    <th>Organizator</th>
+                    <th>Status</th>
+                    <th>Wnioskowano</th>
+                    <th>Przyznano</th>
+                    <th>Termin naboru</th>
+                    <th>Sprawozdanie do</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for grant in grants %}
+                <tr>
+                    <td>
+    <strong>
+        <a href="{{ url_for('grant_detail', grant_id=grant['id']) }}">
+            {{ grant['name'] }}
+        </a>
+    </strong>
+</td>
+                    <td>{{ grant['organizer'] or '—' }}</td>
+                    <td>
+                        {% if grant['status'] == 'draft' %}Robocza
+                        {% elif grant['status'] == 'submitted' %}Złożona
+                        {% elif grant['status'] == 'awarded' %}Przyznana
+                        {% elif grant['status'] == 'rejected' %}Odrzucona
+                        {% elif grant['status'] == 'in_progress' %}W realizacji
+                        {% elif grant['status'] == 'settlement' %}Rozliczenie
+                        {% elif grant['status'] == 'closed' %}Zamknięta
+                        {% else %}{{ grant['status'] }}
+                        {% endif %}
+                    </td>
+                    <td>{{ '%.2f'|format(grant['requested_amount'] / 100) }} zł</td>
+                    <td>{{ '%.2f'|format(grant['awarded_amount'] / 100) }} zł</td>
+                    <td>{{ grant['application_deadline'] or '—' }}</td>
+                    <td>{{ grant['report_deadline'] or '—' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>Nie dodano jeszcze żadnego konkursu ani dotacji.</p>
+    {% endif %}
+</section>
+{% endblock %}

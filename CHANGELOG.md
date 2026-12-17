@@ -1,5 +1,16 @@
 # Changelog
 
+## Wersja 1.3.34 - 2026-12-17
+
+- Dodano osobny, administracyjny moduł Dotacje i konkursy.
+- Dodano ewidencję konkursów, ofert, przyznanych środków i terminów realizacji.
+- Dodano rejestrację wpływów ręcznych oraz powiązanych z transakcjami bankowymi bez automatycznego księgowania.
+- Dodano obsługę faktur, wydatków i powiązań wydatków z fakturami.
+- Dodano obsługę sprawozdań, korekt, załączników i potwierdzeń złożenia.
+- Dodano walidację i bezpieczne przechowywanie dokumentów PDF, JPG i PNG.
+- Dodano rejestrowanie operacji modułu w dzienniku audytowym.
+- Ograniczono dostęp do modułu wyłącznie do administratora.
+
 ## Wersja 1.3.33 - 2026-12-16
 
 - Dodano wspólny notatnik klubowy dostępny dla administratora, trenera i podglądającego.

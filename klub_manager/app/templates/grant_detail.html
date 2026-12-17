@@ -1,0 +1,229 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="page-header">
+    <h1>🏆 {{ grant['name'] }}</h1>
+    <p>{{ grant['organizer'] or 'Nie podano organizatora' }}</p>
+    <p>
+        <a href="{{ url_for('grants_list') }}" class="btn">← Powrót do listy</a>
+        <a href="{{ url_for('grant_edit', grant_id=grant['id']) }}" class="btn btn-primary">Edytuj dotację</a>
+    </p>
+</div>
+
+<section class="card">
+    <h2>Podsumowanie finansowe</h2>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:16px;">
+        <div>
+            <strong>Wnioskowano</strong>
+            <p>{{ '%.2f'|format(grant['requested_amount'] / 100) }} zł</p>
+        </div>
+        <div>
+            <strong>Przyznano</strong>
+            <p>{{ '%.2f'|format(grant['awarded_amount'] / 100) }} zł</p>
+        </div>
+        <div>
+            <strong>Otrzymano</strong>
+            <p>{{ '%.2f'|format(totals['total_income'] / 100) }} zł</p>
+        </div>
+        <div>
+            <strong>Faktury</strong>
+            <p>{{ '%.2f'|format(totals['total_invoices'] / 100) }} zł</p>
+        </div>
+        <div>
+            <strong>Wydatki</strong>
+            <p>{{ '%.2f'|format(totals['total_expenses'] / 100) }} zł</p>
+        </div>
+        <div>
+            <strong>Pozostało z przyznanych środków</strong>
+            <p>{{ '%.2f'|format((grant['awarded_amount'] - totals['total_expenses']) / 100) }} zł</p>
+        </div>
+    </div>
+</section>
+
+<section class="card">
+    <h2>Informacje o dotacji</h2>
+    <p><strong>Program / konkurs:</strong> {{ grant['competition_name'] or '—' }}</p>
+    <p><strong>Opis:</strong> {{ grant['description'] or '—' }}</p>
+    <p><strong>Otwarcie naboru:</strong> {{ grant['application_open_at'] or '—' }}</p>
+    <p><strong>Termin składania wniosków:</strong> {{ grant['application_deadline'] or '—' }}</p>
+    <p><strong>Data złożenia oferty:</strong> {{ grant['offer_submitted_at'] or '—' }}</p>
+    <p><strong>Wartość projektu:</strong> {{ '%.2f'|format(grant['project_value'] / 100) }} zł</p>
+    <p><strong>Realizacja:</strong> {{ grant['implementation_start'] or '—' }} – {{ grant['implementation_end'] or '—' }}</p>
+    <p><strong>Termin sprawozdania:</strong> {{ grant['report_deadline'] or '—' }}</p>
+    <p><strong>Notatki:</strong> {{ grant['notes'] or '—' }}</p>
+</section>
+
+<section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <h2>Wpływy</h2>
+        <a class="btn btn-primary" href="{{ url_for('grant_income_add', grant_id=grant['id']) }}">+ Dodaj wpływ</a>
+    </div>
+    {% if income %}
+    <div style="overflow-x:auto;">
+        <table>
+            <thead><tr><th>Data</th><th>Kwota</th><th>Źródło</th><th>Opis</th></tr></thead>
+            <tbody>
+            {% for item in income %}
+                <tr>
+                    <td>{{ item['received_at'] }}</td>
+                    <td>{{ '%.2f'|format(item['amount'] / 100) }} zł</td>
+                    <td>{{ 'Przelew bankowy' if item['source'] == 'bank' else 'Ręcznie' }}</td>
+                    <td>{{ item['description'] or '—' }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<p>Nie dodano jeszcze wpływów.</p>{% endif %}
+</section>
+
+<section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <h2>Faktury</h2>
+        <a class="btn btn-primary" href="{{ url_for('grant_invoice_add', grant_id=grant['id']) }}">+ Dodaj fakturę</a>
+    </div>
+    {% if invoices %}
+    <div style="overflow-x:auto;">
+        <table>
+            <thead><tr><th>Numer</th><th>Dostawca</th><th>Data</th><th>Termin płatności</th><th>Kwota brutto</th><th>Status</th><th>Dokument</th><th>Akcje</th></tr></thead>
+            <tbody>
+            {% for item in invoices %}
+                <tr>
+                    <td>{{ item['invoice_number'] or '—' }}</td>
+                    <td>{{ item['supplier'] or '—' }}</td>
+                    <td>{{ item['issue_date'] or '—' }}</td>
+                    <td>{{ item['due_date'] or '—' }}</td>
+                    <td>{{ '%.2f'|format(item['gross_amount'] / 100) }} zł</td>
+                    <td>{{ {'unpaid':'Nieopłacona','paid':'Opłacona','cancelled':'Anulowana'}.get(item['status'], item['status']) }}</td>
+                    <td>
+                        {% if item['stored_filename'] %}
+                            <a href="{{ url_for('grant_invoice_download', invoice_id=item['id']) }}">Pobierz</a>
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
+                    <td>
+                        <a class="btn btn-secondary" href="{{ url_for('grant_invoice_edit', invoice_id=item['id']) }}">Edytuj</a>
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<p>Nie dodano jeszcze faktur.</p>{% endif %}
+</section>
+
+<section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <h2>Wydatki</h2>
+        <a class="btn btn-primary" href="{{ url_for('grant_expense_add', grant_id=grant['id']) }}">+ Dodaj wydatek</a>
+    </div>
+    {% if expenses %}
+    <div style="overflow-x:auto;">
+        <table>
+            <thead><tr><th>Data</th><th>Opis</th><th>Kategoria</th><th>Faktura</th><th>Kwota</th><th>Akcje</th></tr></thead>
+            <tbody>
+            {% for item in expenses %}
+                <tr>
+                    <td>{{ item['expense_date'] }}</td>
+                    <td>{{ item['description'] }}</td>
+                    <td>{{ item['category'] or '—' }}</td>
+                    <td>{{ item['invoice_number'] or '—' }}</td>
+                    <td>{{ '%.2f'|format(item['amount'] / 100) }} zł</td>
+                    <td>
+                        <a class="btn btn-secondary" href="{{ url_for('grant_expense_edit', expense_id=item['id']) }}">Edytuj</a>
+                        <form method="post" action="{{ url_for('grant_expense_delete', expense_id=item['id']) }}" style="display:inline;" onsubmit="return confirm('Czy na pewno usunąć ten wydatek?');">
+                            <input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
+                            <button type="submit" class="btn btn-danger">Usuń</button>
+                        </form>
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<p>Nie dodano jeszcze wydatków.</p>{% endif %}
+</section>
+
+<section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <h2>Sprawozdania</h2>
+        <a class="btn btn-primary" href="{{ url_for('grant_report_add', grant_id=grant.id) }}">+ Dodaj sprawozdanie</a>
+    </div>
+    {% if reports %}
+    <div style="overflow-x:auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Rodzaj</th>
+                    <th>Tytuł</th>
+                    <th>Termin</th>
+                    <th>Data złożenia</th>
+                    <th>Status</th>
+                    <th>Dokumenty</th>
+                    <th>Akcje</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for item in reports %}
+                <tr>
+                    <td>{{ {'partial':'Częściowe','final':'Końcowe','correction':'Korekta','supplement':'Uzupełnienie'}.get(item['report_type'], item['report_type']) }}</td>
+                    <td>{{ item['title'] or '—' }}</td>
+                    <td>{{ item['due_date'] or '—' }}</td>
+                    <td>{{ item['submitted_at'] or '—' }}</td>
+                    <td>{{ {'to_prepare':'Do przygotowania','in_progress':'W przygotowaniu','submitted':'Złożone','accepted':'Zaakceptowane','correction_required':'Wymagana korekta'}.get(item['status'], item['status']) }}</td>
+                    <td>
+                        {% if item['stored_filename'] %}
+                            <a href="{{ url_for('grant_report_download', report_id=item['id']) }}">Sprawozdanie</a>
+                        {% endif %}
+                        {% if item['confirmation_filename'] %}
+                            {% if item['stored_filename'] %}<br>{% endif %}
+                            <a href="{{ url_for('grant_report_confirmation_download', report_id=item['id']) }}">Potwierdzenie</a>
+                        {% endif %}
+                        {% if not item['stored_filename'] and not item['confirmation_filename'] %}—{% endif %}
+                    </td>
+                    <td>
+                        <a class="btn btn-secondary" href="{{ url_for('grant_report_edit', report_id=item['id']) }}">Edytuj</a>
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+        <p>Nie dodano jeszcze sprawozdań.</p>
+    {% endif %}
+</section>
+
+<section class="card">
+    <h2>Dokumenty</h2>
+    {% if attachments %}
+    <ul>
+        {% for item in attachments %}
+        <li>{{ item['title'] }} — {{ item['original_filename'] }}</li>
+        {% endfor %}
+    </ul>
+    {% else %}<p>Nie dodano jeszcze dokumentów.</p>{% endif %}
+</section>
+
+<section class="card">
+    <h2>Przypomnienia</h2>
+    {% if reminders %}
+    <div style="overflow-x:auto;">
+        <table>
+            <thead><tr><th>Termin</th><th>Treść</th><th>Powtarzanie co rok</th><th>Status</th></tr></thead>
+            <tbody>
+            {% for item in reminders %}
+                <tr>
+                    <td>{{ item['remind_on'] }}</td>
+                    <td>{{ item['message'] }}</td>
+                    <td>{{ 'Tak' if item['repeat_annually'] else 'Nie' }}</td>
+                    <td>{{ {'pending':'Oczekuje','done':'Wykonane','cancelled':'Anulowane'}.get(item['status'], item['status']) }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}<p>Nie dodano jeszcze przypomnień.</p>{% endif %}
+</section>
+{% endblock %}

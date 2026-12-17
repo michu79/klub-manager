@@ -82,6 +82,16 @@
 {% elif item == 'login_failed' %}Nieudane logowanie
 {% elif item == 'logout' %}Wylogowanie
 {% elif item == 'player_create' %}Dodanie zawodnika
+{% elif item == 'grant_create' %}Dodanie dotacji
+{% elif item == 'grant_update' %}Edycja dotacji
+{% elif item == 'grant_income_create' %}Dodanie wpływu
+{% elif item == 'grant_invoice_create' %}Dodanie faktury
+{% elif item == 'grant_invoice_update' %}Edycja faktury
+{% elif item == 'grant_expense_create' %}Dodanie wydatku
+{% elif item == 'grant_expense_update' %}Edycja wydatku
+{% elif item == 'grant_expense_delete' %}Usunięcie wydatku
+{% elif item == 'grant_report_create' %}Dodanie sprawozdania
+{% elif item == 'grant_report_update' %}Edycja sprawozdania
 {% else %}{{ item }}{% endif %}
 </option>
 {% endfor %}
@@ -148,6 +158,16 @@
 {% elif a == 'login_failed' %}✕ Nieudane logowanie
 {% elif a == 'logout' %}↪ Wylogowanie
 {% elif a == 'player_create' %}+ Dodanie zawodnika
+{% elif a == 'grant_create' %}+ Dodanie dotacji
+{% elif a == 'grant_update' %}✎ Edycja dotacji
+{% elif a == 'grant_income_create' %}+ Dodanie wpływu
+{% elif a == 'grant_invoice_create' %}+ Dodanie faktury
+{% elif a == 'grant_invoice_update' %}✎ Edycja faktury
+{% elif a == 'grant_expense_create' %}+ Dodanie wydatku
+{% elif a == 'grant_expense_update' %}✎ Edycja wydatku
+{% elif a == 'grant_expense_delete' %}− Usunięcie wydatku
+{% elif a == 'grant_report_create' %}+ Dodanie sprawozdania
+{% elif a == 'grant_report_update' %}✎ Edycja sprawozdania
 {% else %}{{ a }}{% endif %}
 </span>
 </td>
@@ -155,6 +175,11 @@
 <span class="audit-entity">
 {% if row["entity_type"] == 'user' %}Użytkownik
 {% elif row["entity_type"] == 'player' %}Zawodnik
+{% elif row["entity_type"] == 'grant' %}Dotacja
+{% elif row["entity_type"] == 'grant_income' %}Wpływ dotacji
+{% elif row["entity_type"] == 'grant_invoice' %}Faktura dotacji
+{% elif row["entity_type"] == 'grant_expense' %}Wydatek dotacji
+{% elif row["entity_type"] == 'grant_report' %}Sprawozdanie dotacji
 {% else %}{{ row["entity_type"] }}{% endif %}
 </span>
 {% if row["entity_id"] %}<span class="audit-id">#{{ row["entity_id"] }}</span>{% endif %}

@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-header">
+    <h1>{{ 'Edytuj fakturę' if invoice else 'Dodaj fakturę' }} – {{ grant['name'] }}</h1>
+    <a class="btn btn-secondary" href="{{ url_for('grant_detail', grant_id=grant['id']) }}">Wróć do dotacji</a>
+</div>
+
+<div class="card">
+    <form method="post" enctype="multipart/form-data">
+        <input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
+
+        <div class="form-group">
+            <label for="invoice_number">Numer faktury</label>
+            <input type="text" name="invoice_number" id="invoice_number" maxlength="100"
+                   value="{{ invoice['invoice_number'] if invoice else '' }}">
+        </div>
+
+        <div class="form-group">
+            <label for="supplier">Dostawca / wystawca</label>
+            <input type="text" name="supplier" id="supplier" maxlength="200"
+                   value="{{ invoice['supplier'] if invoice else '' }}">
+        </div>
+
+        <div class="form-group">
+            <label for="issue_date">Data wystawienia</label>
+            <input type="date" name="issue_date" id="issue_date"
+                   value="{{ invoice['issue_date'] if invoice else '' }}">
+        </div>
+
+        <div class="form-group">
+            <label for="due_date">Termin płatności</label>
+            <input type="date" name="due_date" id="due_date"
+                   value="{{ invoice['due_date'] if invoice else '' }}">
+        </div>
+
+        <div class="form-group">
+            <label for="net_amount">Kwota netto (zł)</label>
+            <input type="text" name="net_amount" id="net_amount" inputmode="decimal"
+                   value="{{ '%.2f'|format(invoice['net_amount'] / 100) if invoice and invoice['net_amount'] is not none else '' }}">
+        </div>
+
+        <div class="form-group">
+            <label for="gross_amount">Kwota brutto (zł)</label>
+            <input type="text" name="gross_amount" id="gross_amount" inputmode="decimal"
+                   required value="{{ '%.2f'|format(invoice['gross_amount'] / 100) if invoice else '' }}">
+        </div>
+
+        <div class="form-group">
+            <label for="category">Kategoria wydatku</label>
+            <input type="text" name="category" id="category" maxlength="100"
+                   value="{{ invoice['category'] if invoice else '' }}">
+        </div>
+
+        <div class="form-group">
+            <label for="description">Opis</label>
+            <textarea name="description" id="description" rows="3" maxlength="1000">{{ invoice['description'] if invoice else '' }}</textarea>
+        </div>
+
+        {% if invoice %}
+        <div class="form-group">
+            <label for="status">Status faktury</label>
+            <select name="status" id="status">
+                <option value="unpaid" {{ 'selected' if invoice['status'] == 'unpaid' else '' }}>Nieopłacona</option>
+                <option value="paid" {{ 'selected' if invoice['status'] == 'paid' else '' }}>Opłacona</option>
+                <option value="cancelled" {{ 'selected' if invoice['status'] == 'cancelled' else '' }}>Anulowana</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="paid_at">Data opłacenia</label>
+            <input type="date" name="paid_at" id="paid_at"
+                   value="{{ invoice['paid_at'] or '' }}">
+        </div>
+
+        {% if invoice['stored_filename'] %}
+        <p>Obecny dokument:
+            <a href="{{ url_for('grant_invoice_download', invoice_id=invoice['id']) }}">Pobierz {{ invoice['original_filename'] or 'fakturę' }}</a>
+        </p>
+        {% endif %}
+        {% endif %}
+
+        <div class="form-group">
+            <label for="document">{{ 'Zmień skan faktury' if invoice else 'Skan faktury' }} (PDF, JPG lub PNG, maks. 10 MB)</label>
+            <input type="file" name="document" id="document" accept=".pdf,.jpg,.jpeg,.png">
+            {% if invoice %}<small>Pozostaw puste, aby zachować obecny dokument.</small>{% endif %}
+        </div>
+
+        <button type="submit" class="btn btn-primary">{{ 'Zapisz zmiany' if invoice else 'Zapisz fakturę' }}</button>
+    </form>
+</div>
+{% endblock %}
