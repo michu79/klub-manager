@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.34"
+APP_VERSION = "1.3.35"
 
 @app.context_processor
 def inject_app_version():
@@ -4130,6 +4130,8 @@ def grant_edit(grant_id):
 
     if not grant:
         abort(404)
+
+    grant = dict(grant)
 
     if request.method == "POST":
         name = request.form.get("name", "").strip()

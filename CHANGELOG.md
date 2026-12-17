@@ -1,5 +1,9 @@
 # Changelog
 
+## Wersja 1.3.35 - 2026-12-17
+
+- Naprawiono błąd otwierania formularza edycji dotacji spowodowany obsługą obiektu sqlite3.Row.
+
 ## Wersja 1.3.34 - 2026-12-17
 
 - Dodano osobny, administracyjny moduł Dotacje i konkursy.
