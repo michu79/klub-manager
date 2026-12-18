@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.40"
+APP_VERSION = "1.3.41"
 
 @app.context_processor
 def inject_app_version():
@@ -220,7 +220,7 @@ def sms_gateway_request(method, path, payload=None):
     )
 
     try:
-        with urllib.request.urlopen(request_obj, timeout=20) as response:
+        with urllib.request.urlopen(request_obj, timeout=80) as response:
             body = response.read().decode("utf-8", errors="replace")
             if not body.strip():
                 return None

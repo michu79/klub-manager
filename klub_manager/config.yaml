@@ -1,5 +1,5 @@
 name: Klub Manager
-version: "1.3.40"
+version: "1.3.41"
 slug: klub_manager
 description: System zarządzania klubem sportowym, zawodnikami i składkami
 startup: application
@@ -21,7 +21,7 @@ webui: "http://[HOST]:[PORT:8099]"
 
 options:
   sms_enabled: false
-  sms_api_url: "http://10.0.102.39:5000"
+  sms_api_url: "http://10.0.102.34"
   sms_api_username: ""
   sms_api_password: ""
 

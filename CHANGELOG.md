@@ -1,5 +1,11 @@
 # Changelog
 
+## Wersja 1.3.41 - 2026-12-18
+- Dodano obsługę nowej bramki SMS opartej na Waveshare ESP32-S3-ETH i SIM900A, zgodnej z istniejącym API Klub Managera.
+- Zmieniono domyślny adres bramki SMS na http://10.0.102.34.
+- Zwiększono limit oczekiwania na odpowiedź bramki z 20 do 80 sekund.
+
+
 ## Wersja 1.3.40 - 2026-12-18
 - Naprawiono dostęp użytkowników z rolą viewer do listy i szczegółów dotacji.
 - Zachowano ograniczenia: edycja, usuwanie i pobieranie dokumentów pozostają dostępne wyłącznie dla administratora.
