@@ -1,5 +1,13 @@
 # Changelog
 
+## Wersja 1.3.38 - 2026-12-18
+
+- Zmieniono sposób wyliczania terminu sprawozdania – licznik rozpoczyna się od dnia zapisania liczby dni wskazanej w ofercie.
+- Dodano zapisywanie daty bazowej licznika i migrację istniejących dotacji.
+- Zachowano datę bazową podczas edycji pozostałych danych dotacji.
+- Przeniesiono sekcję naborów konkursowych pod listę ostatnio dodanych zawodników na dashboardzie.
+
+
 ## Wersja 1.3.37 - 2026-12-18
 
 - Dodano możliwość dodawania dokumentów do dotacji i pobierania zapisanych załączników.

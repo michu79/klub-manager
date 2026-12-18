@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.37"
+APP_VERSION = "1.3.38"
 
 @app.context_processor
 def inject_app_version():
@@ -1327,6 +1327,13 @@ def init_db():
         }
         if "report_days" not in grant_columns:
             db.execute("ALTER TABLE grants ADD COLUMN report_days INTEGER")
+        if "report_days_as_of" not in grant_columns:
+            db.execute("ALTER TABLE grants ADD COLUMN report_days_as_of TEXT")
+            db.execute("""
+                UPDATE grants
+                SET report_days_as_of = substr(COALESCE(updated_at, created_at), 1, 10)
+                WHERE report_days IS NOT NULL
+            """)
 
 
 
@@ -4042,12 +4049,12 @@ def grants_list():
         grant["calculated_report_deadline"] = None
         grant["report_days_left"] = None
 
-        if grant.get("implementation_end") and grant.get("report_days") is not None:
+        if grant.get("report_days_as_of") and grant.get("report_days") is not None:
             try:
-                end_date = datetime.strptime(
-                    grant["implementation_end"], "%Y-%m-%d"
+                base_date = datetime.strptime(
+                    grant["report_days_as_of"], "%Y-%m-%d"
                 ).date()
-                deadline = end_date + timedelta(days=int(grant["report_days"]))
+                deadline = base_date + timedelta(days=int(grant["report_days"]))
                 grant["calculated_report_deadline"] = deadline.isoformat()
                 grant["report_days_left"] = (deadline - today).days
             except (ValueError, TypeError):
@@ -4092,6 +4099,10 @@ def grant_add():
                 raise ValueError("Czas na złożenie sprawozdania musi być liczbą całkowitą.")
             if report_days is not None and not 0 <= report_days <= 3650:
                 raise ValueError("Czas na złożenie sprawozdania musi wynosić od 0 do 3650 dni.")
+            report_days_as_of = (
+                datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+                if report_days is not None else None
+            )
 
             status = request.form.get("status", "draft")
             allowed_statuses = {
@@ -4110,10 +4121,10 @@ def grant_add():
                         application_open_at, application_deadline,
                         offer_submitted_at, requested_amount, project_value,
                         awarded_amount, implementation_start, implementation_end,
-                        report_deadline, report_days, status, notes, created_at, updated_at,
-                        created_by, updated_by
+                        report_deadline, report_days, report_days_as_of,
+                        status, notes, created_at, updated_at, created_by, updated_by
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     name,
                     request.form.get("organizer", "").strip(),
@@ -4129,6 +4140,7 @@ def grant_add():
                     request.form.get("implementation_end") or None,
                     request.form.get("report_deadline") or None,
                     report_days,
+                    report_days_as_of,
                     status,
                     request.form.get("notes", "").strip(),
                     now,
@@ -4198,6 +4210,17 @@ def grant_edit(grant_id):
                 raise ValueError("Czas na złożenie sprawozdania musi być liczbą całkowitą.")
             if report_days is not None and not 0 <= report_days <= 3650:
                 raise ValueError("Czas na złożenie sprawozdania musi wynosić od 0 do 3650 dni.")
+            if report_days is None:
+                report_days_as_of = None
+            elif (
+                report_days != grant.get("report_days")
+                or not grant.get("report_days_as_of")
+            ):
+                report_days_as_of = datetime.now(
+                    ZoneInfo("Europe/Warsaw")
+                ).date().isoformat()
+            else:
+                report_days_as_of = grant["report_days_as_of"]
 
             status = request.form.get("status", "draft")
             allowed_statuses = {
@@ -4217,7 +4240,7 @@ def grant_edit(grant_id):
                         requested_amount = ?, project_value = ?,
                         awarded_amount = ?, implementation_start = ?,
                         implementation_end = ?, report_deadline = report_deadline,
-                        report_days = ?,
+                        report_days = ?, report_days_as_of = ?,
                         status = ?, notes = ?, updated_at = ?, updated_by = ?
                     WHERE id = ?
                 """, (
@@ -4234,6 +4257,7 @@ def grant_edit(grant_id):
                     request.form.get("implementation_start") or None,
                     request.form.get("implementation_end") or None,
                     report_days,
+                    report_days_as_of,
                     status,
                     request.form.get("notes", "").strip(),
                     now,
@@ -5509,12 +5533,12 @@ def grant_detail(grant_id):
         grant["calculated_report_deadline"] = None
         grant["report_days_left"] = None
 
-        if grant.get("implementation_end") and grant.get("report_days") is not None:
+        if grant.get("report_days_as_of") and grant.get("report_days") is not None:
             try:
-                end_date = datetime.strptime(
-                    grant["implementation_end"], "%Y-%m-%d"
+                base_date = datetime.strptime(
+                    grant["report_days_as_of"], "%Y-%m-%d"
                 ).date()
-                deadline = end_date + timedelta(days=int(grant["report_days"]))
+                deadline = base_date + timedelta(days=int(grant["report_days"]))
                 today = datetime.now(ZoneInfo("Europe/Warsaw")).date()
 
                 grant["calculated_report_deadline"] = deadline.isoformat()
