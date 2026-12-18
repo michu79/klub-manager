@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.38"
+APP_VERSION = "1.3.39"
 
 @app.context_processor
 def inject_app_version():
@@ -4021,7 +4021,7 @@ def club_note_delete(note_id):
 
 @app.route("/dotacje")
 def grants_list():
-    if session.get("role") != "admin":
+    if session.get("role") not in ("admin", "viewer"):
         abort(403)
 
     init_db()
@@ -5517,7 +5517,7 @@ def grant_reminder_add(grant_id):
 
 @app.route("/dotacje/<int:grant_id>")
 def grant_detail(grant_id):
-    if session.get("role") != "admin":
+    if session.get("role") not in ("admin", "viewer"):
         abort(403)
 
     init_db()

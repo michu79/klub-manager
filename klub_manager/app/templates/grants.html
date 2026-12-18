@@ -4,11 +4,13 @@
 <div class="page-header">
     <h1>🏆 Dotacje i konkursy</h1>
     <p>Rejestr konkursów, złożonych ofert i przyznanych środków klubowych.</p>
+    {% if is_admin %}
     <p>
         <a href="{{ url_for('grant_add') }}" class="btn btn-primary">
             + Dodaj dotację lub konkurs
         </a>
     </p>
+    {% endif %}
 </div>
 
 <section class="card">

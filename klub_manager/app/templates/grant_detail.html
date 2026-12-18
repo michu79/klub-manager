@@ -6,7 +6,7 @@
     <p>{{ grant['organizer'] or 'Nie podano organizatora' }}</p>
     <p>
         <a href="{{ url_for('grants_list') }}" class="btn">← Powrót do listy</a>
-        <a href="{{ url_for('grant_edit', grant_id=grant['id']) }}" class="btn btn-primary">Edytuj dotację</a>
+        {% if is_admin %}<a href="{{ url_for('grant_edit', grant_id=grant['id']) }}" class="btn btn-primary">Edytuj dotację</a>{% endif %}
     </p>
 </div>
 
@@ -72,7 +72,7 @@
 <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <h2>Wpływy</h2>
-        <a class="btn btn-primary" href="{{ url_for('grant_income_add', grant_id=grant['id']) }}">+ Dodaj wpływ</a>
+        {% if is_admin %}<a class="btn btn-primary" href="{{ url_for('grant_income_add', grant_id=grant['id']) }}">+ Dodaj wpływ</a>{% endif %}
     </div>
     {% if income %}
     <div style="overflow-x:auto;">
@@ -86,7 +86,7 @@
                     <td>{{ 'Przelew bankowy' if item['source'] == 'bank' else 'Ręcznie' }}</td>
                     <td>{{ item['description'] or '—' }}</td>
                     <td>
-                        {% if item['source'] == 'manual' %}
+                        {% if is_admin and item['source'] == 'manual' %}
                         <a class="btn btn-secondary" href="{{ url_for('grant_income_edit', income_id=item['id']) }}">Edytuj</a>
                         {% else %}—{% endif %}
                     </td>
@@ -101,7 +101,7 @@
 <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <h2>Faktury</h2>
-        <a class="btn btn-primary" href="{{ url_for('grant_invoice_add', grant_id=grant['id']) }}">+ Dodaj fakturę</a>
+        {% if is_admin %}<a class="btn btn-primary" href="{{ url_for('grant_invoice_add', grant_id=grant['id']) }}">+ Dodaj fakturę</a>{% endif %}
     </div>
     {% if invoices %}
     <div style="overflow-x:auto;">
@@ -118,13 +118,13 @@
                     <td>{{ {'unpaid':'Nieopłacona','paid':'Opłacona','cancelled':'Anulowana'}.get(item['status'], item['status']) }}</td>
                     <td>
                         {% if item['stored_filename'] %}
-                            <a href="{{ url_for('grant_invoice_download', invoice_id=item['id']) }}">Pobierz</a>
+                            {% if is_admin %}<a href="{{ url_for('grant_invoice_download', invoice_id=item['id']) }}">Pobierz</a>{% else %}Dostępne dla administratora{% endif %}
                         {% else %}
                             —
                         {% endif %}
                     </td>
                     <td>
-                        <a class="btn btn-secondary" href="{{ url_for('grant_invoice_edit', invoice_id=item['id']) }}">Edytuj</a>
+                        {% if is_admin %}<a class="btn btn-secondary" href="{{ url_for('grant_invoice_edit', invoice_id=item['id']) }}">Edytuj</a>{% endif %}
                     </td>
                 </tr>
             {% endfor %}
@@ -137,7 +137,7 @@
 <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <h2>Wydatki</h2>
-        <a class="btn btn-primary" href="{{ url_for('grant_expense_add', grant_id=grant['id']) }}">+ Dodaj wydatek</a>
+        {% if is_admin %}<a class="btn btn-primary" href="{{ url_for('grant_expense_add', grant_id=grant['id']) }}">+ Dodaj wydatek</a>{% endif %}
     </div>
     {% if expenses %}
     <div style="overflow-x:auto;">
@@ -152,11 +152,11 @@
                     <td>{{ item['invoice_number'] or '—' }}</td>
                     <td>{{ '%.2f'|format(item['amount'] / 100) }} zł</td>
                     <td>
-                        <a class="btn btn-secondary" href="{{ url_for('grant_expense_edit', expense_id=item['id']) }}">Edytuj</a>
-                        <form method="post" action="{{ url_for('grant_expense_delete', expense_id=item['id']) }}" style="display:inline;" onsubmit="return confirm('Czy na pewno usunąć ten wydatek?');">
+                        {% if is_admin %}<a class="btn btn-secondary" href="{{ url_for('grant_expense_edit', expense_id=item['id']) }}">Edytuj</a>{% endif %}
+                        {% if is_admin %}<form method="post" action="{{ url_for('grant_expense_delete', expense_id=item['id']) }}" style="display:inline;" onsubmit="return confirm('Czy na pewno usunąć ten wydatek?');">
                             <input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
                             <button type="submit" class="btn btn-danger">Usuń</button>
-                        </form>
+                        </form>{% endif %}
                     </td>
                 </tr>
             {% endfor %}
@@ -169,7 +169,7 @@
 <section class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
         <h2>Sprawozdania</h2>
-        <a class="btn btn-primary" href="{{ url_for('grant_report_add', grant_id=grant.id) }}">+ Dodaj sprawozdanie</a>
+        {% if is_admin %}<a class="btn btn-primary" href="{{ url_for('grant_report_add', grant_id=grant.id) }}">+ Dodaj sprawozdanie</a>{% endif %}
     </div>
     {% if reports %}
     <div style="overflow-x:auto;">
@@ -195,16 +195,16 @@
                     <td>{{ {'to_prepare':'Do przygotowania','in_progress':'W przygotowaniu','submitted':'Złożone','accepted':'Zaakceptowane','correction_required':'Wymagana korekta'}.get(item['status'], item['status']) }}</td>
                     <td>
                         {% if item['stored_filename'] %}
-                            <a href="{{ url_for('grant_report_download', report_id=item['id']) }}">Sprawozdanie</a>
+                            {% if is_admin %}<a href="{{ url_for('grant_report_download', report_id=item['id']) }}">Sprawozdanie</a>{% else %}Sprawozdanie – dostępne dla administratora{% endif %}
                         {% endif %}
                         {% if item['confirmation_filename'] %}
                             {% if item['stored_filename'] %}<br>{% endif %}
-                            <a href="{{ url_for('grant_report_confirmation_download', report_id=item['id']) }}">Potwierdzenie</a>
+                            {% if is_admin %}<a href="{{ url_for('grant_report_confirmation_download', report_id=item['id']) }}">Potwierdzenie</a>{% else %}Potwierdzenie – dostępne dla administratora{% endif %}
                         {% endif %}
                         {% if not item['stored_filename'] and not item['confirmation_filename'] %}—{% endif %}
                     </td>
                     <td>
-                        <a class="btn btn-secondary" href="{{ url_for('grant_report_edit', report_id=item['id']) }}">Edytuj</a>
+                        {% if is_admin %}<a class="btn btn-secondary" href="{{ url_for('grant_report_edit', report_id=item['id']) }}">Edytuj</a>{% endif %}
                     </td>
                 </tr>
             {% endfor %}
@@ -219,7 +219,7 @@
 <section class="card">
     <h2>Dokumenty</h2>
 
-    <details>
+    {% if is_admin %}<details>
         <summary class="btn btn-primary">+ Dodaj dokument</summary>
         <form method="post" enctype="multipart/form-data"
               action="{{ url_for('grant_attachment_add', grant_id=grant.id) }}"
@@ -243,7 +243,7 @@
             </label>
             <button type="submit" class="btn btn-primary">Zapisz dokument</button>
         </form>
-    </details>
+    </details>{% endif %}
 
     {% if attachments %}
     <ul>
@@ -251,7 +251,7 @@
         <li>
             <strong>{{ item['title'] }}</strong>
             — {{ item['original_filename'] }}
-            <a href="{{ url_for('grant_attachment_download', attachment_id=item['id']) }}">Pobierz</a>
+            {% if is_admin %}<a href="{{ url_for('grant_attachment_download', attachment_id=item['id']) }}">Pobierz</a>{% else %}<span>Dostępne dla administratora</span>{% endif %}
         </li>
         {% endfor %}
     </ul>
@@ -263,7 +263,7 @@
 <section class="card">
     <h2>Przypomnienia</h2>
 
-    <details>
+    {% if is_admin %}<details>
         <summary class="btn btn-primary">+ Dodaj przypomnienie</summary>
         <form method="post"
               action="{{ url_for('grant_reminder_add', grant_id=grant.id) }}"
@@ -291,6 +291,8 @@
             <button type="submit" class="btn btn-primary">Zapisz przypomnienie</button>
         </form>
     </details>
+
+    {% endif %}
 
     {% if reminders %}
     <div style="overflow-x:auto;">

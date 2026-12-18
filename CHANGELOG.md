@@ -1,5 +1,11 @@
 # Changelog
 
+## Wersja 1.3.39 - 2026-12-18
+
+- Przeniesiono pozycję „Dotacje i konkursy” do sekcji Finanse.
+- Udostępniono rolom admin i viewer podgląd listy oraz szczegółów dotacji.
+- Ograniczono dodawanie, edycję, usuwanie i pobieranie plików do administratora.
+
 ## Wersja 1.3.38 - 2026-12-18
 
 - Zmieniono sposób wyliczania terminu sprawozdania – licznik rozpoczyna się od dnia zapisania liczby dni wskazanej w ofercie.
