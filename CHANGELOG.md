@@ -1,5 +1,12 @@
 # Changelog
 
+## Wersja 1.3.36 - 2026-12-18
+
+- Naprawiono otwieranie formularzy edycji faktur i sprawozdań.
+- Dodano edycję ręcznie wprowadzonych wpływów z możliwością zmiany daty, kwoty i opisu.
+- Zablokowano edycję wpływów pochodzących z importu bankowego.
+
+
 ## Wersja 1.3.35 - 2026-12-17
 
 - Naprawiono błąd otwierania formularza edycji dotacji spowodowany obsługą obiektu sqlite3.Row.

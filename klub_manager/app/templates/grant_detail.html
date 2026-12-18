@@ -61,7 +61,7 @@
     {% if income %}
     <div style="overflow-x:auto;">
         <table>
-            <thead><tr><th>Data</th><th>Kwota</th><th>Źródło</th><th>Opis</th></tr></thead>
+            <thead><tr><th>Data</th><th>Kwota</th><th>Źródło</th><th>Opis</th><th>Akcje</th></tr></thead>
             <tbody>
             {% for item in income %}
                 <tr>
@@ -69,6 +69,11 @@
                     <td>{{ '%.2f'|format(item['amount'] / 100) }} zł</td>
                     <td>{{ 'Przelew bankowy' if item['source'] == 'bank' else 'Ręcznie' }}</td>
                     <td>{{ item['description'] or '—' }}</td>
+                    <td>
+                        {% if item['source'] == 'manual' %}
+                        <a class="btn btn-secondary" href="{{ url_for('grant_income_edit', income_id=item['id']) }}">Edytuj</a>
+                        {% else %}—{% endif %}
+                    </td>
                 </tr>
             {% endfor %}
             </tbody>

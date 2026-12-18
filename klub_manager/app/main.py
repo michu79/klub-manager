@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.35"
+APP_VERSION = "1.3.36"
 
 @app.context_processor
 def inject_app_version():
@@ -4336,6 +4336,86 @@ def grant_income_add(grant_id):
     )
 
 
+
+
+@app.route("/dotacje/wplyw/<int:income_id>/edytuj", methods=["GET", "POST"])
+def grant_income_edit(income_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+
+    with connect() as db:
+        income = db.execute(
+            "SELECT * FROM grant_income WHERE id = ?", (income_id,)
+        ).fetchone()
+
+        if not income or income["source"] != "manual":
+            abort(404)
+
+        grant = db.execute(
+            "SELECT * FROM grants WHERE id = ?", (income["grant_id"],)
+        ).fetchone()
+
+        if not grant:
+            abort(404)
+
+        if request.method == "POST":
+            try:
+                received_at = request.form.get("received_at", "").strip()
+                if not received_at:
+                    raise ValueError("Podaj datę wpływu.")
+
+                raw_amount = request.form.get("amount", "").strip().replace(",", ".")
+                amount_decimal = Decimal(raw_amount) * 100
+                if (
+                    not amount_decimal.is_finite()
+                    or amount_decimal <= 0
+                    or amount_decimal != amount_decimal.to_integral_value()
+                ):
+                    raise ValueError(
+                        "Kwota musi być dodatnia i mieć maksymalnie dwa miejsca po przecinku."
+                    )
+
+                amount = int(amount_decimal)
+                description = request.form.get("description", "").strip()
+
+                db.execute("""
+                    UPDATE grant_income
+                    SET received_at = ?,
+                        amount = ?,
+                        description = ?
+                    WHERE id = ? AND source = 'manual'
+                """, (received_at, amount, description, income_id))
+
+                audit_log(
+                    db, "grant_income_update", "grant_income",
+                    income_id,
+                    {
+                        "grant_id": income["grant_id"],
+                        "source": "manual",
+                        "amount": amount
+                    }
+                )
+
+                flash("Zapisano zmiany wpływu.", "success")
+                return redirect(url_for("grant_detail", grant_id=grant["id"]))
+
+            except (ValueError, InvalidOperation, sqlite3.Error) as e:
+                if isinstance(e, sqlite3.Error):
+                    flash("Nie udało się zapisać zmian wpływu w bazie danych.", "error")
+                else:
+                    flash(str(e), "error")
+
+    return render_template(
+        "grant_income_edit.html",
+        grant=grant,
+        income=income,
+        bank_transactions=[],
+        today=datetime.now().strftime("%Y-%m-%d")
+    )
+
+
 @app.route("/dotacje/<int:grant_id>/faktura", methods=["GET", "POST"])
 def grant_invoice_add(grant_id):
     if session.get("role") != "admin":
@@ -4570,6 +4650,13 @@ def grant_invoice_edit(invoice_id):
                     grant=grant,
                     invoice=invoice
                 )
+
+    if request.method == "GET":
+        return render_template(
+            "grant_invoice_edit.html",
+            grant=grant,
+            invoice=invoice
+        )
 
     if old_filename:
         try:
@@ -5116,6 +5203,13 @@ def grant_report_edit(report_id):
                     grant=grant,
                     report=report
                 )
+
+    if request.method == "GET":
+        return render_template(
+            "grant_report_edit.html",
+            grant=grant,
+            report=report
+        )
 
     for directory, filename in (
         (GRANT_REPORTS, old_report_filename),

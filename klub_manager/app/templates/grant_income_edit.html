@@ -2,7 +2,7 @@
 
 {% block content %}
 <div class="page-header">
-    <h1>Dodaj wpływ – {{ grant['name'] }}</h1>
+    <h1>{% if income %}Edytuj wpływ{% else %}Dodaj wpływ{% endif %} – {{ grant['name'] }}</h1>
     <a class="btn btn-secondary" href="{{ url_for('grant_detail', grant_id=grant['id']) }}">Wróć do dotacji</a>
 </div>
 
@@ -10,6 +10,7 @@
     <form method="post">
         <input type="hidden" name="_csrf" value="{{ session.get('_csrf', '') }}">
 
+        {% if not income %}
         <div class="form-group">
             <label for="source">Rodzaj wpływu</label>
             <select name="source" id="source" required>
@@ -17,22 +18,28 @@
                 <option value="bank">Przelew z importu bankowego</option>
             </select>
         </div>
+        {% endif %}
 
         <div class="form-group">
-            <label for="received_at">Data wpływu (tylko przy wpisie ręcznym)</label>
-            <input type="date" name="received_at" id="received_at" value="{{ today }}">
+            <label for="received_at">Data wpływu{% if not income %} (tylko przy wpisie ręcznym){% endif %}</label>
+            <input type="date" name="received_at" id="received_at"
+                   value="{{ income['received_at'] if income else today }}" required>
         </div>
 
         <div class="form-group">
-            <label for="amount">Kwota (zł, tylko przy wpisie ręcznym)</label>
-            <input type="text" name="amount" id="amount" inputmode="decimal" placeholder="np. 2500,00">
+            <label for="amount">Kwota (zł)</label>
+            <input type="text" name="amount" id="amount" inputmode="decimal"
+                   placeholder="np. 2500,00"
+                   value="{{ '%.2f'|format(income['amount'] / 100) if income else '' }}" required>
         </div>
 
         <div class="form-group">
             <label for="description">Opis / tytuł przelewu</label>
-            <input type="text" name="description" id="description" maxlength="500">
+            <input type="text" name="description" id="description" maxlength="500"
+                   value="{{ income['description'] if income else '' }}">
         </div>
 
+        {% if not income %}
         <div class="form-group">
             <label for="bank_transaction_id">Transakcja bankowa</label>
             <select name="bank_transaction_id" id="bank_transaction_id">
@@ -48,8 +55,11 @@
             </select>
             <small>Lista zawiera tylko przelewy niebędące duplikatami i niepowiązane jeszcze z dotacją.</small>
         </div>
+        {% endif %}
 
-        <button type="submit" class="btn btn-primary">Zapisz wpływ</button>
+        <button type="submit" class="btn btn-primary">
+            {% if income %}Zapisz zmiany{% else %}Zapisz wpływ{% endif %}
+        </button>
     </form>
 </div>
 {% endblock %}
