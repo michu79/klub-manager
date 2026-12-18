@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.39"
+APP_VERSION = "1.3.40"
 
 @app.context_processor
 def inject_app_version():
@@ -2161,6 +2161,8 @@ VIEWER_ENDPOINTS = {
     "club_note_add",
     "club_note_toggle",
     "club_note_delete",
+    "grants_list",
+    "grant_detail",
 }
 
 TRAINER_ENDPOINTS = {

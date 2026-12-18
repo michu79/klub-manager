@@ -1,5 +1,10 @@
 # Changelog
 
+## Wersja 1.3.40 - 2026-12-18
+- Naprawiono dostęp użytkowników z rolą viewer do listy i szczegółów dotacji.
+- Zachowano ograniczenia: edycja, usuwanie i pobieranie dokumentów pozostają dostępne wyłącznie dla administratora.
+
+
 ## Wersja 1.3.39 - 2026-12-18
 
 - Przeniesiono pozycję „Dotacje i konkursy” do sekcji Finanse.
