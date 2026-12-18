@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.36"
+APP_VERSION = "1.3.37"
 
 @app.context_processor
 def inject_app_version():
@@ -1321,6 +1321,12 @@ def init_db():
             grant_schema_sql = schema_file.read()
 
         db.executescript("BEGIN;\n" + grant_schema_sql + "\nCOMMIT;")
+
+        grant_columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(grants)")
+        }
+        if "report_days" not in grant_columns:
+            db.execute("ALTER TABLE grants ADD COLUMN report_days INTEGER")
 
 
 
@@ -4028,7 +4034,28 @@ def grants_list():
                 g.id DESC
         """).fetchall()
 
-    return render_template("grants.html", grants=grants)
+    today = datetime.now(ZoneInfo("Europe/Warsaw")).date()
+    prepared_grants = []
+
+    for row in grants:
+        grant = dict(row)
+        grant["calculated_report_deadline"] = None
+        grant["report_days_left"] = None
+
+        if grant.get("implementation_end") and grant.get("report_days") is not None:
+            try:
+                end_date = datetime.strptime(
+                    grant["implementation_end"], "%Y-%m-%d"
+                ).date()
+                deadline = end_date + timedelta(days=int(grant["report_days"]))
+                grant["calculated_report_deadline"] = deadline.isoformat()
+                grant["report_days_left"] = (deadline - today).days
+            except (ValueError, TypeError):
+                pass
+
+        prepared_grants.append(grant)
+
+    return render_template("grants.html", grants=prepared_grants)
 
 
 @app.route("/dotacje/dodaj", methods=["GET", "POST"])
@@ -4058,6 +4085,14 @@ def grant_add():
             project_value = amount_to_grosze(request.form.get("project_value"))
             awarded_amount = amount_to_grosze(request.form.get("awarded_amount"))
 
+            report_days_raw = request.form.get("report_days", "").strip()
+            try:
+                report_days = int(report_days_raw) if report_days_raw else None
+            except ValueError:
+                raise ValueError("Czas na złożenie sprawozdania musi być liczbą całkowitą.")
+            if report_days is not None and not 0 <= report_days <= 3650:
+                raise ValueError("Czas na złożenie sprawozdania musi wynosić od 0 do 3650 dni.")
+
             status = request.form.get("status", "draft")
             allowed_statuses = {
                 "draft", "submitted", "awarded", "rejected",
@@ -4075,10 +4110,10 @@ def grant_add():
                         application_open_at, application_deadline,
                         offer_submitted_at, requested_amount, project_value,
                         awarded_amount, implementation_start, implementation_end,
-                        report_deadline, status, notes, created_at, updated_at,
+                        report_deadline, report_days, status, notes, created_at, updated_at,
                         created_by, updated_by
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     name,
                     request.form.get("organizer", "").strip(),
@@ -4093,6 +4128,7 @@ def grant_add():
                     request.form.get("implementation_start") or None,
                     request.form.get("implementation_end") or None,
                     request.form.get("report_deadline") or None,
+                    report_days,
                     status,
                     request.form.get("notes", "").strip(),
                     now,
@@ -4155,6 +4191,14 @@ def grant_edit(grant_id):
             project_value = amount_to_grosze(request.form.get("project_value"))
             awarded_amount = amount_to_grosze(request.form.get("awarded_amount"))
 
+            report_days_raw = request.form.get("report_days", "").strip()
+            try:
+                report_days = int(report_days_raw) if report_days_raw else None
+            except ValueError:
+                raise ValueError("Czas na złożenie sprawozdania musi być liczbą całkowitą.")
+            if report_days is not None and not 0 <= report_days <= 3650:
+                raise ValueError("Czas na złożenie sprawozdania musi wynosić od 0 do 3650 dni.")
+
             status = request.form.get("status", "draft")
             allowed_statuses = {
                 "draft", "submitted", "awarded", "rejected",
@@ -4172,7 +4216,8 @@ def grant_edit(grant_id):
                         application_deadline = ?, offer_submitted_at = ?,
                         requested_amount = ?, project_value = ?,
                         awarded_amount = ?, implementation_start = ?,
-                        implementation_end = ?, report_deadline = ?,
+                        implementation_end = ?, report_deadline = report_deadline,
+                        report_days = ?,
                         status = ?, notes = ?, updated_at = ?, updated_by = ?
                     WHERE id = ?
                 """, (
@@ -4188,7 +4233,7 @@ def grant_edit(grant_id):
                     awarded_amount,
                     request.form.get("implementation_start") or None,
                     request.form.get("implementation_end") or None,
-                    request.form.get("report_deadline") or None,
+                    report_days,
                     status,
                     request.form.get("notes", "").strip(),
                     now,
@@ -5275,6 +5320,177 @@ def grant_report_confirmation_download(report_id):
     )
 
 
+
+@app.route("/dotacje/<int:grant_id>/dokument", methods=["POST"])
+def grant_attachment_add(grant_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    stored_filename = None
+
+    try:
+        title = request.form.get("title", "").strip()
+        document_type = request.form.get("document_type", "other").strip()
+
+        allowed_types = (
+            "announcement", "application", "agreement",
+            "invoice_other", "correspondence", "other"
+        )
+        if not title:
+            raise ValueError("Podaj tytuł dokumentu.")
+        if document_type not in allowed_types:
+            raise ValueError("Nieprawidłowy rodzaj dokumentu.")
+
+        saved = save_grant_document(
+            request.files.get("document"), "attachment"
+        )
+        if not saved:
+            raise ValueError("Wybierz plik dokumentu.")
+
+        stored_filename, original_filename = saved
+        now = datetime.now().isoformat(timespec="seconds")
+
+        with connect() as db:
+            grant = db.execute(
+                "SELECT id FROM grants WHERE id = ?", (grant_id,)
+            ).fetchone()
+            if not grant:
+                abort(404)
+
+            cursor = db.execute("""
+                INSERT INTO grant_attachments (
+                    grant_id, title, document_type, stored_filename,
+                    original_filename, uploaded_at, uploaded_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                grant_id, title, document_type, stored_filename,
+                original_filename, now, session.get("username", "")
+            ))
+
+            audit_log(
+                db, "grant_attachment_create", "grant_attachment",
+                cursor.lastrowid,
+                {
+                    "grant_id": grant_id,
+                    "title": title,
+                    "document_type": document_type,
+                    "original_filename": original_filename
+                }
+            )
+
+        flash("Dodano dokument.", "success")
+
+    except (ValueError, sqlite3.Error) as e:
+        if stored_filename:
+            try:
+                os.remove(os.path.join(GRANT_ATTACHMENTS, stored_filename))
+            except OSError:
+                pass
+        flash(
+            str(e) if isinstance(e, ValueError)
+            else "Nie udało się zapisać dokumentu.",
+            "error"
+        )
+
+    return redirect(url_for("grant_detail", grant_id=grant_id))
+
+
+@app.route("/dotacje/dokument/<int:attachment_id>")
+def grant_attachment_download(attachment_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+    with connect() as db:
+        attachment = db.execute(
+            "SELECT * FROM grant_attachments WHERE id = ?",
+            (attachment_id,)
+        ).fetchone()
+
+    if not attachment:
+        abort(404)
+
+    return send_from_directory(
+        GRANT_ATTACHMENTS,
+        attachment["stored_filename"],
+        as_attachment=True,
+        download_name=attachment["original_filename"] or "dokument"
+    )
+
+
+@app.route("/dotacje/<int:grant_id>/przypomnienie", methods=["POST"])
+def grant_reminder_add(grant_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    init_db()
+
+    try:
+        reminder_type = request.form.get("reminder_type", "custom").strip()
+        remind_on = request.form.get("remind_on", "").strip()
+        message = request.form.get("message", "").strip()
+        repeat_annually = 1 if request.form.get("repeat_annually") == "1" else 0
+
+        allowed_types = (
+            "application_annual", "application_deadline",
+            "report_deadline", "invoice_due", "custom"
+        )
+        if reminder_type not in allowed_types:
+            raise ValueError("Nieprawidłowy rodzaj przypomnienia.")
+        if not remind_on:
+            raise ValueError("Podaj termin przypomnienia.")
+        try:
+            datetime.strptime(remind_on, "%Y-%m-%d")
+        except ValueError:
+            raise ValueError("Nieprawidłowa data przypomnienia.")
+        if not message:
+            raise ValueError("Podaj treść przypomnienia.")
+
+        now = datetime.now().isoformat(timespec="seconds")
+
+        with connect() as db:
+            grant = db.execute(
+                "SELECT id FROM grants WHERE id = ?", (grant_id,)
+            ).fetchone()
+            if not grant:
+                abort(404)
+
+            cursor = db.execute("""
+                INSERT INTO grant_reminders (
+                    grant_id, reminder_type, remind_on, message,
+                    repeat_annually, status, created_at, updated_at,
+                    created_by
+                ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+            """, (
+                grant_id, reminder_type, remind_on, message,
+                repeat_annually, now, now, session.get("username", "")
+            ))
+
+            audit_log(
+                db, "grant_reminder_create", "grant_reminder",
+                cursor.lastrowid,
+                {
+                    "grant_id": grant_id,
+                    "reminder_type": reminder_type,
+                    "remind_on": remind_on,
+                    "message": message,
+                    "repeat_annually": repeat_annually
+                }
+            )
+
+        flash("Dodano przypomnienie.", "success")
+
+    except (ValueError, sqlite3.Error) as e:
+        flash(
+            str(e) if isinstance(e, ValueError)
+            else "Nie udało się zapisać przypomnienia.",
+            "error"
+        )
+
+    return redirect(url_for("grant_detail", grant_id=grant_id))
+
+
 @app.route("/dotacje/<int:grant_id>")
 def grant_detail(grant_id):
     if session.get("role") != "admin":
@@ -5288,6 +5504,23 @@ def grant_detail(grant_id):
 
         if not grant:
             abort(404)
+
+        grant = dict(grant)
+        grant["calculated_report_deadline"] = None
+        grant["report_days_left"] = None
+
+        if grant.get("implementation_end") and grant.get("report_days") is not None:
+            try:
+                end_date = datetime.strptime(
+                    grant["implementation_end"], "%Y-%m-%d"
+                ).date()
+                deadline = end_date + timedelta(days=int(grant["report_days"]))
+                today = datetime.now(ZoneInfo("Europe/Warsaw")).date()
+
+                grant["calculated_report_deadline"] = deadline.isoformat()
+                grant["report_days_left"] = (deadline - today).days
+            except (ValueError, TypeError):
+                pass
 
         income = db.execute("""
             SELECT * FROM grant_income
@@ -5540,6 +5773,46 @@ def dashboard():
             SELECT * FROM players ORDER BY id DESC LIMIT 5
         """).fetchall()
 
+        tender_rows = db.execute("""
+            SELECT id, name, organizer, competition_name,
+                   application_open_at, application_deadline
+            FROM grants
+            WHERE (application_open_at IS NOT NULL
+                   OR application_deadline IS NOT NULL)
+              AND status NOT IN ('rejected', 'closed')
+            ORDER BY application_open_at, application_deadline, id
+        """).fetchall()
+
+        today = datetime.now(ZoneInfo("Europe/Warsaw")).date()
+        grant_tenders = []
+        for row in tender_rows:
+            tender = dict(row)
+            try:
+                open_date = (
+                    datetime.strptime(str(tender["application_open_at"])[:10], "%Y-%m-%d").date()
+                    if tender.get("application_open_at") else None
+                )
+                deadline = (
+                    datetime.strptime(str(tender["application_deadline"])[:10], "%Y-%m-%d").date()
+                    if tender.get("application_deadline") else None
+                )
+            except ValueError:
+                continue
+
+            if deadline and deadline < today:
+                continue
+            if not open_date and not deadline:
+                continue
+
+            if open_date and today < open_date:
+                tender["tender_status"] = "Nabór rozpocznie się"
+                tender["tender_days"] = (open_date - today).days
+            else:
+                tender["tender_status"] = "Trwa nabór"
+                tender["tender_days"] = (deadline - today).days if deadline else None
+
+            grant_tenders.append(tender)
+
     return render_template(
         "dashboard.html",
         players=count,
@@ -5554,7 +5827,8 @@ def dashboard():
         paid_current=paid_current,
         arrears_count=len(arrears_list),
         arrears_list=arrears_list,
-        current_month=current_month
+        current_month=current_month,
+        grant_tenders=grant_tenders
     )
 
 @app.route("/monthly-report")

@@ -25,7 +25,7 @@
                     <th>Wnioskowano</th>
                     <th>Przyznano</th>
                     <th>Termin naboru</th>
-                    <th>Sprawozdanie do</th>
+                    <th>Czas do sprawozdania</th>
                 </tr>
             </thead>
             <tbody>
@@ -52,8 +52,30 @@
                     </td>
                     <td>{{ '%.2f'|format(grant['requested_amount'] / 100) }} zł</td>
                     <td>{{ '%.2f'|format(grant['awarded_amount'] / 100) }} zł</td>
-                    <td>{{ grant['application_deadline'] or '—' }}</td>
-                    <td>{{ grant['report_deadline'] or '—' }}</td>
+                    <td>
+                        {% if grant['application_open_at'] or grant['application_deadline'] %}
+                            {{ grant['application_open_at'] or '—' }}
+                            – {{ grant['application_deadline'] or '—' }}
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if grant['calculated_report_deadline'] %}
+                            <strong>{{ grant['calculated_report_deadline'] }}</strong><br>
+                            {% if grant['report_days_left'] > 0 %}
+                                Zostało {{ grant['report_days_left'] }} dni
+                            {% elif grant['report_days_left'] == 0 %}
+                                Termin dzisiaj
+                            {% else %}
+                                <span style="color:#c62828;">
+                                    Po terminie: {{ -grant['report_days_left'] }} dni
+                                </span>
+                            {% endif %}
+                        {% else %}
+                            —
+                        {% endif %}
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>

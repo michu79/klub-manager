@@ -56,8 +56,10 @@
         <label>Zakończenie realizacji</label>
         <input type="date" name="implementation_end" value="{{ grant.get('implementation_end', '') if grant else '' }}">
 
-        <label>Termin sprawozdania</label>
-        <input type="date" name="report_deadline" value="{{ grant.get('report_deadline', '') if grant else '' }}">
+        <label>Czas na złożenie sprawozdania (dni)</label>
+        <input type="number" name="report_days" min="0" max="3650"
+               value="{{ grant.get('report_days') if grant and grant.get('report_days') is not none else '' }}">
+        <small>Termin zostanie obliczony od daty zakończenia realizacji zadania.</small>
 
         <label>Status</label>
         {% set current_status = grant.get('status', 'draft') if grant else 'draft' %}

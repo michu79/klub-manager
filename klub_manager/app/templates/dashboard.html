@@ -2,6 +2,35 @@
 {% block content %}
 <h2>Panel główny</h2>
 
+{% if grant_tenders %}
+<div class="card">
+<h3>Nabory konkursowe</h3>
+{% for tender in grant_tenders %}
+<div style="padding:10px 0;border-bottom:1px solid #ddd;">
+    <strong><a href="{{ url_for('grant_detail', grant_id=tender.id) }}">{{ tender.name }}</a></strong>
+    {% if tender.competition_name %}<span class="muted"> — {{ tender.competition_name }}</span>{% endif %}
+    <p class="muted" style="margin:5px 0;">
+        {{ tender.tender_status }}
+        {% if tender.tender_days is not none %}
+            {% if tender.tender_status == 'Nabór rozpocznie się' %}
+                za {{ tender.tender_days }} dni
+            {% else %}
+                — do końca {{ tender.tender_days }} dni
+            {% endif %}
+        {% endif %}
+    </p>
+    <p style="margin:5px 0;">
+        Otwarcie: {{ tender.application_open_at or '—' }}
+        | Termin składania: {{ tender.application_deadline or '—' }}
+    </p>
+    {% if tender.organizer %}
+    <small class="muted">Organizator: {{ tender.organizer }}</small>
+    {% endif %}
+</div>
+{% endfor %}
+</div>
+{% endif %}
+
 <div class="grid">
 <div class="card">
 <span class="muted">Aktywni zawodnicy</span>

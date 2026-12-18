@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS grants (
     implementation_start TEXT,
     implementation_end TEXT,
     report_deadline TEXT,
+    report_days INTEGER,
     status TEXT NOT NULL DEFAULT 'draft'
         CHECK(status IN ('draft', 'submitted', 'awarded', 'rejected', 'in_progress', 'settlement', 'closed')),
     notes TEXT NOT NULL DEFAULT '',

@@ -1,5 +1,17 @@
 # Changelog
 
+## Wersja 1.3.37 - 2026-12-18
+
+- Dodano możliwość dodawania dokumentów do dotacji i pobierania zapisanych załączników.
+- Dodano rejestr przypomnień powiązanych z dotacjami.
+- Dodano określanie liczby dni na złożenie sprawozdania od zakończenia realizacji zadania.
+- Dodano automatyczne wyliczanie terminu sprawozdania i bieżący licznik pozostałych dni.
+- Dodano prezentację dat otwarcia i zakończenia naboru konkursowego.
+- Dodano sekcję nadchodzących i trwających naborów na dashboardzie.
+- Wykluczono dotacje odrzucone i zamknięte z informacji o naborach.
+- Zachowano historyczne terminy sprawozdań podczas edycji dotacji.
+
+
 ## Wersja 1.3.36 - 2026-12-18
 
 - Naprawiono otwieranie formularzy edycji faktur i sprawozdań.

@@ -49,7 +49,23 @@
     <p><strong>Data złożenia oferty:</strong> {{ grant['offer_submitted_at'] or '—' }}</p>
     <p><strong>Wartość projektu:</strong> {{ '%.2f'|format(grant['project_value'] / 100) }} zł</p>
     <p><strong>Realizacja:</strong> {{ grant['implementation_start'] or '—' }} – {{ grant['implementation_end'] or '—' }}</p>
-    <p><strong>Termin sprawozdania:</strong> {{ grant['report_deadline'] or '—' }}</p>
+    <p><strong>Termin sprawozdania:</strong>
+        {% if grant.get('calculated_report_deadline') %}
+            {{ grant['calculated_report_deadline'] }}
+            {% if grant.get('report_days_left') is not none %}
+                —
+                {% if grant['report_days_left'] > 0 %}
+                    Zostało {{ grant['report_days_left'] }} dni
+                {% elif grant['report_days_left'] == 0 %}
+                    Termin dzisiaj
+                {% else %}
+                    Po terminie: {{ grant['report_days_left'] | abs }} dni
+                {% endif %}
+            {% endif %}
+        {% else %}
+            —
+        {% endif %}
+    </p>
     <p><strong>Notatki:</strong> {{ grant['notes'] or '—' }}</p>
 </section>
 
@@ -202,17 +218,80 @@
 
 <section class="card">
     <h2>Dokumenty</h2>
+
+    <details>
+        <summary class="btn btn-primary">+ Dodaj dokument</summary>
+        <form method="post" enctype="multipart/form-data"
+              action="{{ url_for('grant_attachment_add', grant_id=grant.id) }}"
+              style="margin-top:16px;">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <label>Tytuł dokumentu
+                <input type="text" name="title" required maxlength="200">
+            </label>
+            <label>Rodzaj dokumentu
+                <select name="document_type" required>
+                    <option value="announcement">Ogłoszenie / regulamin</option>
+                    <option value="application">Wniosek</option>
+                    <option value="agreement">Umowa</option>
+                    <option value="invoice_other">Inny dokument finansowy</option>
+                    <option value="correspondence">Korespondencja</option>
+                    <option value="other" selected>Inny</option>
+                </select>
+            </label>
+            <label>Plik (PDF, JPG lub PNG, maks. 10 MB)
+                <input type="file" name="document" accept=".pdf,.jpg,.jpeg,.png" required>
+            </label>
+            <button type="submit" class="btn btn-primary">Zapisz dokument</button>
+        </form>
+    </details>
+
     {% if attachments %}
     <ul>
         {% for item in attachments %}
-        <li>{{ item['title'] }} — {{ item['original_filename'] }}</li>
+        <li>
+            <strong>{{ item['title'] }}</strong>
+            — {{ item['original_filename'] }}
+            <a href="{{ url_for('grant_attachment_download', attachment_id=item['id']) }}">Pobierz</a>
+        </li>
         {% endfor %}
     </ul>
-    {% else %}<p>Nie dodano jeszcze dokumentów.</p>{% endif %}
+    {% else %}
+    <p>Nie dodano jeszcze dokumentów.</p>
+    {% endif %}
 </section>
 
 <section class="card">
     <h2>Przypomnienia</h2>
+
+    <details>
+        <summary class="btn btn-primary">+ Dodaj przypomnienie</summary>
+        <form method="post"
+              action="{{ url_for('grant_reminder_add', grant_id=grant.id) }}"
+              style="margin-top:16px;">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <label>Rodzaj przypomnienia
+                <select name="reminder_type" required>
+                    <option value="application_annual">Roczne przypomnienie o wniosku</option>
+                    <option value="application_deadline">Termin złożenia wniosku</option>
+                    <option value="report_deadline">Termin sprawozdania</option>
+                    <option value="invoice_due">Termin faktury</option>
+                    <option value="custom" selected>Własne przypomnienie</option>
+                </select>
+            </label>
+            <label>Termin
+                <input type="date" name="remind_on" required>
+            </label>
+            <label>Treść przypomnienia
+                <textarea name="message" required maxlength="1000"></textarea>
+            </label>
+            <label>
+                <input type="checkbox" name="repeat_annually" value="1">
+                Powtarzaj co roku
+            </label>
+            <button type="submit" class="btn btn-primary">Zapisz przypomnienie</button>
+        </form>
+    </details>
+
     {% if reminders %}
     <div style="overflow-x:auto;">
         <table>
@@ -229,6 +308,8 @@
             </tbody>
         </table>
     </div>
-    {% else %}<p>Nie dodano jeszcze przypomnień.</p>{% endif %}
+    {% else %}
+    <p>Nie dodano jeszcze przypomnień.</p>
+    {% endif %}
 </section>
 {% endblock %}
