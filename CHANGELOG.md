@@ -1,3 +1,11 @@
+## Wersja 1.3.48 - 2026-12-19
+
+- Dodano możliwość usuwania odebranych wiadomości SMS z karty SIM przy zachowaniu historii w Klub Managerze.
+- Dodano weryfikację tożsamości wiadomości przed usunięciem.
+- Dodano obsługę usuwania wiadomości wieloczęściowych.
+- Rozróżniono pełne i częściowe usunięcie SMS.
+- Zabezpieczono mapowanie wiadomości podczas synchronizacji po usunięciu z karty SIM.
+
 ## Wersja 1.3.47 - 2026-12-19
 
 - Zwiększono maksymalną szerokość nagłówka i głównej zawartości do 1350 px.

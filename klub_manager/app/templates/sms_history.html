@@ -220,17 +220,37 @@
                 {% endif %}
             </td>
             <td>
-                {% if row["direction"] == "incoming" and row["status"] == "received" %}
-                <form method="post" action="{{ url_for('sms_mark_read', message_id=row['id']) }}">
-                    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-                    <input type="hidden" name="page" value="{{ page }}">
-                    <input type="hidden" name="date_from" value="{{ date_from }}">
-                    <input type="hidden" name="date_to" value="{{ date_to }}">
-                    <input type="hidden" name="phone" value="{{ phone }}">
-                    <input type="hidden" name="status" value="{{ status }}">
-                    <input type="hidden" name="direction" value="{{ direction }}">
-                    <button type="submit" class="secondary">Oznacz jako przeczytaną</button>
-                </form>
+                {% if row["direction"] == "incoming" %}
+                    {% if row["status"] == "received" %}
+                    <form method="post" action="{{ url_for('sms_mark_read', message_id=row['id']) }}" style="margin-bottom:6px">
+                        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                        <input type="hidden" name="page" value="{{ page }}">
+                        <input type="hidden" name="date_from" value="{{ date_from }}">
+                        <input type="hidden" name="date_to" value="{{ date_to }}">
+                        <input type="hidden" name="phone" value="{{ phone }}">
+                        <input type="hidden" name="status" value="{{ status }}">
+                        <input type="hidden" name="direction" value="{{ direction }}">
+                        <button type="submit" class="secondary">Oznacz jako przeczytaną</button>
+                    </form>
+                    {% endif %}
+                    {% if row["sim_deleted_at"] and row["sim_deleted_at"].startswith("PARTIAL:") %}
+                    <small style="display:block;color:#b7791f">Usunięto częściowo z karty SIM — sprawdź pozostałe segmenty</small>
+                    {% elif row["sim_deleted_at"] %}
+                    <small style="display:block;opacity:.7">Usunięto z karty SIM</small>
+                    {% elif row["sim_indexes"] and row["sim_indexes"] != "[]" %}
+                    <form method="post" action="{{ url_for('sms_delete_from_sim', message_id=row['id']) }}" onsubmit="return confirm('Usunąć tę wiadomość z karty SIM? Historia pozostanie w Klub Managerze.');">
+                        <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                        <input type="hidden" name="page" value="{{ page }}">
+                        <input type="hidden" name="date_from" value="{{ date_from }}">
+                        <input type="hidden" name="date_to" value="{{ date_to }}">
+                        <input type="hidden" name="phone" value="{{ phone }}">
+                        <input type="hidden" name="status" value="{{ status }}">
+                        <input type="hidden" name="direction" value="{{ direction }}">
+                        <button type="submit" class="secondary">Usuń z karty</button>
+                    </form>
+                    {% else %}
+                    <small style="display:block;opacity:.7">Brak indeksu na karcie</small>
+                    {% endif %}
                 {% elif row["direction"] == "outgoing" and row["status"] == "failed" %}
                 <form method="post" action="{{ url_for('sms_retry', message_id=row['id']) }}">
                     <input type="hidden" name="_csrf" value="{{ csrf_token }}">

@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.47"
+APP_VERSION = "1.3.48"
 
 @app.context_processor
 def inject_app_version():
@@ -594,6 +594,22 @@ def sync_incoming_sms():
         except ValueError:
             continue
 
+        indexes = item.get("Indexes") or item.get("indexes") or []
+        if not isinstance(indexes, list):
+            indexes = []
+        clean_indexes = []
+        for value in indexes:
+            try:
+                index = int(value)
+            except (TypeError, ValueError):
+                continue
+            if index > 0 and index not in clean_indexes:
+                clean_indexes.append(index)
+        sim_indexes_json = (
+            json.dumps(sorted(clean_indexes), separators=(",", ":"))
+            if clean_indexes else None
+        )
+
         # Status pomijamy w odcisku, aby Read i UnRead oznaczały ten sam SMS.
         fingerprint_data = json.dumps(
             [gateway_date, phone, message],
@@ -608,13 +624,25 @@ def sync_incoming_sms():
             cursor = db.execute("""
                 INSERT OR IGNORE INTO sms_messages
                 (direction, phone, message, status, gateway_id,
-                 source, created_at, sent_at)
+                 source, created_at, sent_at, sim_indexes, sim_date)
                 VALUES ('incoming', ?, ?, 'received', ?,
-                        'sms_gateway', ?, ?)
+                        'sms_gateway', ?, ?, ?, ?)
             """, (
-                phone, message, gateway_id, created_at, created_at
+                phone, message, gateway_id, created_at, created_at,
+                sim_indexes_json, gateway_date
             ))
             imported += cursor.rowcount
+
+            # Uaktualniamy mapowanie indeksow dla juz znanych wiadomosci.
+            # Nie przywracamy mapowania po potwierdzonym usunieciu z SIM.
+            if sim_indexes_json:
+                db.execute("""
+                    UPDATE sms_messages
+                    SET sim_indexes = ?, sim_date = ?
+                    WHERE gateway_id = ?
+                      AND direction = 'incoming'
+                      AND sim_deleted_at IS NULL
+                """, (sim_indexes_json, gateway_date, gateway_id))
 
     return imported
 
@@ -1352,6 +1380,20 @@ def init_db():
             )
         """)
 
+        sms_columns = {
+            row["name"] for row in db.execute("PRAGMA table_info(sms_messages)")
+        }
+        sms_migrations = {
+            "sim_indexes": "TEXT",
+            "sim_date": "TEXT",
+            "sim_deleted_at": "TEXT",
+        }
+        for column_name, column_type in sms_migrations.items():
+            if column_name not in sms_columns:
+                db.execute(
+                    f"ALTER TABLE sms_messages ADD COLUMN {column_name} {column_type}"
+                )
+
         db.execute("""
             CREATE INDEX IF NOT EXISTS idx_sms_messages_created
             ON sms_messages(created_at DESC)
@@ -2041,6 +2083,95 @@ def sms_mark_read(message_id):
         status=request.form.get("status", ""),
         direction=request.form.get("direction", "incoming"),
     ))
+
+
+@app.route("/sms/delete-from-sim/<int:message_id>", methods=["POST"])
+def sms_delete_from_sim(message_id):
+    """Usuwa wskazany SMS z karty SIM, zachowujac historie w bazie."""
+    if session.get("role") != "admin":
+        abort(403)
+
+    redirect_args = {
+        "page": request.form.get("page", 1, type=int),
+        "date_from": request.form.get("date_from", ""),
+        "date_to": request.form.get("date_to", ""),
+        "phone": request.form.get("phone", ""),
+        "status": request.form.get("status", ""),
+        "direction": request.form.get("direction", "incoming"),
+    }
+
+    with connect() as db:
+        row = db.execute("""
+            SELECT id, direction, phone, message, sim_indexes, sim_date,
+                   sim_deleted_at
+            FROM sms_messages WHERE id = ?
+        """, (message_id,)).fetchone()
+
+    if not row or row["direction"] != "incoming":
+        flash("Nie znaleziono odebranej wiadomości SMS.", "error")
+        return redirect(url_for("sms_history", **redirect_args))
+
+    if row["sim_deleted_at"]:
+        flash("Ta wiadomość została już usunięta z karty SIM. Historia pozostaje w Klub Managerze.", "warning")
+        return redirect(url_for("sms_history", **redirect_args))
+
+    try:
+        indexes = json.loads(row["sim_indexes"] or "[]")
+    except (TypeError, ValueError):
+        indexes = []
+
+    if (not isinstance(indexes, list) or not indexes or not row["sim_date"]):
+        flash("Brak aktualnych indeksów tej wiadomości na karcie SIM. Wykonaj synchronizację SMS.", "warning")
+        return redirect(url_for("sms_history", **redirect_args))
+
+    try:
+        response = sms_gateway_request(
+            "POST",
+            "/sms/delete",
+            {
+                "number": row["phone"],
+                "date": row["sim_date"],
+                "text": row["message"],
+                "indexes": indexes,
+            },
+        )
+
+        if not isinstance(response, dict):
+            raise RuntimeError("Bramka zwróciła nieprawidłową odpowiedź usuwania.")
+
+        result_status = str(response.get("status") or "").lower()
+        deleted_count = int(response.get("deleted") or 0)
+        now = datetime.now(ZoneInfo("Europe/Warsaw")).isoformat(timespec="seconds")
+
+        if result_status == "success" and deleted_count == len(indexes):
+            with connect() as db:
+                db.execute("""
+                    UPDATE sms_messages
+                    SET sim_indexes = NULL, sim_deleted_at = ?
+                    WHERE id = ?
+                """, (now, message_id))
+            flash("Wiadomość została usunięta z karty SIM. Historia pozostaje w Klub Managerze.", "success")
+
+        elif result_status == "partial":
+            with connect() as db:
+                db.execute("""
+                    UPDATE sms_messages
+                    SET sim_indexes = NULL, sim_deleted_at = ?
+                    WHERE id = ?
+                """, ("PARTIAL:" + now, message_id))
+            flash(
+                f"Usuwanie częściowe: usunięto {deleted_count} z {len(indexes)} segmentów. Niektóre segmenty mogą nadal znajdować się na karcie SIM. Historia została zachowana.",
+                "warning",
+            )
+
+        else:
+            detail = str(response.get("message") or "Bramka nie potwierdziła usunięcia.")
+            flash(detail[:300], "error")
+
+    except Exception as exc:
+        flash("Nie udało się usunąć SMS z karty SIM: " + str(exc)[:250], "error")
+
+    return redirect(url_for("sms_history", **redirect_args))
 
 
 
