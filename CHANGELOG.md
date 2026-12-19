@@ -1,3 +1,7 @@
+## Wersja 1.3.50 - 2026-12-19
+
+- Poprawiono synchronizację odebranych SMS, zachowując końcowe spacje w treści wiadomości zgodnie z zapisem na karcie SIM.
+
 ## Wersja 1.3.49 - 2026-12-19
 
 - Zmieniono kolejność grup treningowych na dashboardzie według kategorii wiekowych.

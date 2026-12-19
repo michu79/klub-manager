@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.49"
+APP_VERSION = "1.3.50"
 
 @app.context_processor
 def inject_app_version():
@@ -576,7 +576,7 @@ def sync_incoming_sms():
             continue
 
         phone = normalize_incoming_sms_phone(item.get("Number"))
-        message = str(item.get("Text") or "").strip()
+        message = str(item.get("Text") or "")
         gateway_date = str(item.get("Date") or "").strip()
 
         if not phone or not message or not gateway_date:
