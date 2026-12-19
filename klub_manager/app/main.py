@@ -505,7 +505,7 @@ def sync_incoming_sms():
                 (direction, phone, message, status, gateway_id,
                  source, created_at, sent_at)
                 VALUES ('incoming', ?, ?, 'received', ?,
-                        'gammu_gateway', ?, ?)
+                        'sms_gateway', ?, ?)
             """, (
                 phone, message, gateway_id, created_at, created_at
             ))
@@ -1590,6 +1590,69 @@ def sms_retry(message_id):
 
 @app.route("/sms")
 def sms_history():
+    def format_sms_datetime(value):
+        raw = str(value or "").strip()
+        if not raw:
+            return "—"
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(
+                    tzinfo=ZoneInfo("Europe/Warsaw")
+                )
+            else:
+                parsed = parsed.astimezone(
+                    ZoneInfo("Europe/Warsaw")
+                )
+            return parsed.strftime("%d.%m.%Y %H:%M")
+        except (ValueError, TypeError):
+            return raw
+
+    def sms_error_summary(value):
+        raw = str(value or "").strip()
+        if not raw:
+            return "—"
+
+        lower = raw.lower()
+
+        cms = re.search(
+            r"\+(?:CMS|CME) ERROR:\s*([^\r\n]*)",
+            raw,
+            re.IGNORECASE
+        )
+
+        if cms:
+            detail = cms.group(1).strip()
+            if "operation not allowed" in detail.lower():
+                return "Modem odrzucił wysłanie SMS (operation not allowed)."
+            if detail:
+                return "Błąd modemu: " + detail[:120]
+            return "Modem zgłosił błąd wysyłania SMS."
+
+        if "timed out" in lower or "timeout" in lower:
+            return "Przekroczono czas oczekiwania na odpowiedź bramki."
+
+        if "nieprawidlowy utf-8" in lower or "ucs2" in lower:
+            return "Wiadomość zawiera nieobsługiwane znaki lub przekracza limit."
+
+        if "wysylanie przerwane" in lower:
+            return "Wysyłanie przerwane podczas transmisji części SMS."
+
+        clean = " ".join(raw.split())
+        return clean if len(clean) <= 160 else clean[:157] + "..."
+
+    def sms_source_label(value):
+        source = str(value or "").strip()
+        labels = {
+            "gammu_gateway": "Bramka SMS",
+            "sms_gateway": "Bramka SMS",
+            "manual": "Ręcznie",
+            "monthly_reminder": "Przypomnienie o składce",
+        }
+        if source.startswith("retry:"):
+            return "Ponowienie wysyłki"
+        return labels.get(source, source or "—")
+
     if session.get("role") != "admin":
         abort(403)
 
@@ -1628,6 +1691,16 @@ def sms_history():
             params + [per_page, (page - 1) * per_page]
         ).fetchall()
 
+        direction_counts = {
+            str(item["direction"]): int(item["amount"])
+            for item in db.execute("""
+                SELECT direction, COUNT(*) AS amount
+                FROM sms_messages
+                GROUP BY direction
+            """).fetchall()
+        }
+        total_all = sum(direction_counts.values())
+
     return render_template(
         "sms_history.html",
         rows=rows,
@@ -1639,6 +1712,11 @@ def sms_history():
         phone=phone,
         status=status,
         direction=direction,
+        direction_counts=direction_counts,
+        total_all=total_all,
+        format_sms_datetime=format_sms_datetime,
+        sms_error_summary=sms_error_summary,
+        sms_source_label=sms_source_label,
     )
 
 
