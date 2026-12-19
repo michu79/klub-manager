@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.41"
+APP_VERSION = "1.3.42"
 
 @app.context_processor
 def inject_app_version():

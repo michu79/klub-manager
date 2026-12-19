@@ -1,5 +1,13 @@
 # Changelog
 
+## Wersja 1.3.42 - 2026-12-19
+- Uporządkowano historię wiadomości SMS i dodano widoki wysłanych oraz odebranych wiadomości z licznikami.
+- Zmieniono prezentację dat i godzin na format DD.MM.RRRR GG:MM.
+- Skrócono prezentację błędów wysyłania, zachowując pełne szczegóły techniczne w widoku rozwijanym.
+- Ujednolicono nazwy źródeł wiadomości SMS, niezależnie od używanej bramki.
+- Potwierdzono import odebranych SMS z bramki ESP32 bez tworzenia duplikatów.
+
+
 ## Wersja 1.3.41 - 2026-12-18
 - Dodano obsługę nowej bramki SMS opartej na Waveshare ESP32-S3-ETH i SIM900A, zgodnej z istniejącym API Klub Managera.
 - Zmieniono domyślny adres bramki SMS na http://10.0.102.34.
