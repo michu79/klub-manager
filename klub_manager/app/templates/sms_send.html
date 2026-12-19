@@ -44,6 +44,13 @@ Wybrani zawodnicy / rodzice
 
 <hr>
 
+<label style="display:flex;align-items:center;gap:8px;margin:12px 0">
+<input type="radio" name="recipient_mode" value="coaches" style="width:auto">
+Trenerzy – wszyscy aktywni trenerzy ({{ coach_count }} numerów)
+</label>
+
+<hr>
+
 <label for="sms_message">Treść wiadomości</label>
 <textarea id="sms_message" name="message" rows="5" maxlength="1000"
 placeholder="Wpisz treść wiadomości SMS..." required></textarea>

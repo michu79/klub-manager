@@ -9,7 +9,9 @@
 <h3>Odbiorcy: {{ recipients|length }}</h3>
 <p>
 {% if mode == "group" %}
-Grupa: <strong>{{ group_name }}</strong>
+Grupa treningowa: <strong>{{ group_name }}</strong>
+{% elif mode == "coaches" %}
+Grupa: <strong>Aktywni trenerzy</strong>
 {% else %}
 Wybrani zawodnicy i ich rodzice
 {% endif %}
@@ -19,6 +21,7 @@ Wybrani zawodnicy i ich rodzice
 <table>
 <thead>
 <tr>
+<th>Kontakt</th>
 <th>Numer telefonu</th>
 <th>Zawodnicy</th>
 <th>Grupy</th>
@@ -27,8 +30,9 @@ Wybrani zawodnicy i ich rodzice
 <tbody>
 {% for recipient in recipients %}
 <tr>
+<td>{{ recipient["contact_names"]|join(", ") or "—" }}</td>
 <td>{{ recipient["phone"] }}</td>
-<td>{{ recipient["player_names"]|join(", ") }}</td>
+<td>{{ recipient["player_names"]|join(", ") or "—" }}</td>
 <td>{{ recipient["groups"]|join(", ") or "—" }}</td>
 </tr>
 {% endfor %}

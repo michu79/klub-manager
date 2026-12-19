@@ -1,5 +1,13 @@
 # Changelog
 
+## Wersja 1.3.43 - 2026-12-19
+- Dodano grupę Trenerzy jako osobną grupę odbiorców SMS.
+- Dodano podgląd aktywnych trenerów przed wysyłką.
+- Zachowano deduplikację numerów wspólnych dla trenerów i rodziców.
+- Dodano rozpoznawanie rodziców i trenerów po numerach w historii SMS.
+- Rozszerzono możliwość ponawiania nieudanych wiadomości na trenerów.
+
+
 ## Wersja 1.3.42 - 2026-12-19
 - Uporządkowano historię wiadomości SMS i dodano widoki wysłanych oraz odebranych wiadomości z licznikami.
 - Zmieniono prezentację dat i godzin na format DD.MM.RRRR GG:MM.

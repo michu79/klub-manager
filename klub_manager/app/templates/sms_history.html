@@ -46,6 +46,20 @@
     white-space:pre-wrap;
     overflow-wrap:anywhere;
 }
+.sms-contact {
+    min-width:170px;
+    max-width:260px;
+    overflow-wrap:anywhere;
+}
+.sms-contact strong,
+.sms-contact small {
+    display:block;
+}
+.sms-contact small {
+    margin-top:3px;
+    opacity:.72;
+    font-size:12px;
+}
 .sms-error-cell {
     min-width:190px;
     max-width:270px;
@@ -153,7 +167,7 @@
         <tr>
             <th>Data i godzina</th>
             <th>Kierunek</th>
-            <th>Numer</th>
+            <th>Osoba / numer</th>
             <th>Treść wiadomości</th>
             <th>Status</th>
             <th>Źródło</th>
@@ -172,7 +186,18 @@
                     {% else %}{{ row["direction"] }}{% endif %}
                 </span>
             </td>
-            <td class="sms-phone">{{ row["phone"] }}</td>
+            <td class="sms-contact">
+{% set contact = resolve_sms_contact(row["phone"]) %}
+{% if contact %}
+<strong>{{ contact["names"]|join(", ") }}</strong>
+{% if contact["details"] %}
+<small>{{ contact["details"]|join(" · ") }}</small>
+{% endif %}
+<small>{{ row["phone"] }}</small>
+{% else %}
+{{ row["phone"] }}
+{% endif %}
+</td>
             <td class="sms-message">{{ row["message"] }}</td>
             <td class="sms-status">
                 {% if row["status"] == "sent" %}Wysłano
