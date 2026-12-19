@@ -1,5 +1,49 @@
 {% extends "base.html" %}
 {% block content %}
+<style>
+.sms-roster {
+    border:1px solid var(--border,#ccc);
+    border-radius:8px;
+    padding:12px;
+    margin:12px 0;
+    max-height:430px;
+    overflow-y:auto;
+}
+.sms-roster-section {
+    margin-bottom:14px;
+}
+.sms-roster-section h4 {
+    margin:8px 0;
+}
+.sms-roster label,
+.sms-player-list label {
+    display:flex;
+    align-items:flex-start;
+    gap:9px;
+    margin:9px 0;
+}
+.sms-roster input,
+.sms-player-list input {
+    width:auto;
+    flex:0 0 auto;
+    margin-top:3px;
+}
+.sms-recipient-detail {
+    display:block;
+    font-size:12px;
+    opacity:.75;
+    margin-top:2px;
+}
+.sms-message-input {
+    display:block;
+    width:100%;
+    max-width:100%;
+    min-height:190px;
+    box-sizing:border-box;
+    resize:vertical;
+}
+</style>
+
 <h2>Wyślij wiadomość SMS</h2>
 
 <div class="card">
@@ -10,16 +54,23 @@
 
 <label style="display:flex;align-items:center;gap:8px;margin:12px 0">
 <input type="radio" name="recipient_mode" value="group" checked style="width:auto">
-Cała grupa treningowa
+Cała grupa treningowa – wybór osób
 </label>
 
-<label for="sms_group">Grupa</label>
-<select id="sms_group" name="group_name">
-<option value="">Wybierz grupę</option>
-{% for group in groups %}
-<option value="{{ group }}">{{ group }}</option>
-{% endfor %}
-</select>
+<div id="sms-group-section">
+    <label for="sms_group">Grupa</label>
+    <select id="sms_group" name="group_name">
+        <option value="">Wybierz grupę</option>
+        {% for group in groups %}
+        <option value="{{ group }}">{{ group }}</option>
+        {% endfor %}
+    </select>
+
+    <div id="sms-group-roster" class="sms-roster" hidden>
+        <p>Wszystkie osoby są domyślnie zaznaczone. Odznacz tych, którzy nie mają otrzymać SMS.</p>
+        <div id="sms-group-roster-list"></div>
+    </div>
+</div>
 
 <hr>
 
@@ -28,14 +79,17 @@ Cała grupa treningowa
 Wybrani zawodnicy / rodzice
 </label>
 
-<div style="max-height:360px;overflow-y:auto;border:1px solid #888;border-radius:8px;padding:10px">
+<div id="sms-player-section" class="sms-player-list" hidden
+     style="max-height:360px;overflow-y:auto;border:1px solid #888;border-radius:8px;padding:10px">
 {% for player in players %}
-<label style="display:flex;align-items:center;gap:8px;margin:8px 0">
-<input type="checkbox" name="player_ids" value="{{ player['id'] }}" style="width:auto">
-<span>
-<strong>{{ player["first_name"] }} {{ player["last_name"] }}</strong>
-<small> — {{ player["group_name"] or "Bez grupy" }} · {{ player["phone"] }}</small>
-</span>
+<label>
+    <input type="checkbox" name="player_ids" value="{{ player['id'] }}">
+    <span>
+        <strong>{{ player["first_name"] }} {{ player["last_name"] }}</strong>
+        <small class="sms-recipient-detail">
+            {{ player["group_name"] or "Bez grupy" }} · {{ player["phone"] }}
+        </small>
+    </span>
 </label>
 {% else %}
 <p>Brak aktywnych zawodników z włączonymi powiadomieniami i wpisanym telefonem.</p>
@@ -44,21 +98,131 @@ Wybrani zawodnicy / rodzice
 
 <hr>
 
-<label style="display:flex;align-items:center;gap:8px;margin:12px 0">
-<input type="radio" name="recipient_mode" value="coaches" style="width:auto">
-Trenerzy – wszyscy aktywni trenerzy ({{ coach_count }} numerów)
-</label>
-
-<hr>
-
 <label for="sms_message">Treść wiadomości</label>
-<textarea id="sms_message" name="message" rows="5" maxlength="1000"
-placeholder="Wpisz treść wiadomości SMS..." required></textarea>
+<textarea class="sms-message-input"
+          id="sms_message"
+          name="message"
+          rows="7"
+          maxlength="1000"
+          placeholder="Wpisz treść wiadomości SMS..."
+          required></textarea>
 
-<p><small>Numery zostaną znormalizowane i zduplikowane numery otrzymają tylko jedną wiadomość.</small></p>
+<p><small>Numery zostaną znormalizowane. Jeśli kilka osób ma ten sam numer, otrzyma on tylko jedną wiadomość.</small></p>
 
 <button type="submit">Przygotuj podgląd wysyłki</button>
 <a href="{{ url_for('sms_history') }}">Historia SMS</a>
 </form>
 </div>
+
+<script type="application/json" id="sms-group-roster-data">{{ group_roster|tojson }}</script>
+<script>
+(function () {
+    const dataElement = document.getElementById("sms-group-roster-data");
+    const groupData = JSON.parse(dataElement.textContent || "{}");
+    const groupSelect = document.getElementById("sms_group");
+    const rosterPanel = document.getElementById("sms-group-roster");
+    const rosterList = document.getElementById("sms-group-roster-list");
+    const groupSection = document.getElementById("sms-group-section");
+    const playerSection = document.getElementById("sms-player-section");
+    const radios = document.querySelectorAll('input[name="recipient_mode"]');
+
+    let renderedGroup = null;
+
+    function addRosterSection(title, entries) {
+        if (!entries.length) return;
+
+        const section = document.createElement("div");
+        section.className = "sms-roster-section";
+
+        const heading = document.createElement("h4");
+        heading.textContent = title;
+        section.appendChild(heading);
+
+        entries.forEach(function (entry) {
+            const label = document.createElement("label");
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.name = "group_recipient_ids";
+            checkbox.value = entry.token;
+            checkbox.checked = true;
+
+            const content = document.createElement("span");
+            const strong = document.createElement("strong");
+            strong.textContent = entry.name;
+
+            const small = document.createElement("small");
+            small.className = "sms-recipient-detail";
+            small.textContent = entry.detail + " · " + entry.phone;
+
+            content.appendChild(strong);
+            content.appendChild(small);
+            label.appendChild(checkbox);
+            label.appendChild(content);
+            section.appendChild(label);
+        });
+
+        rosterList.appendChild(section);
+    }
+
+    function renderRoster(force) {
+        const group = groupSelect.value;
+
+        if (!group) {
+            rosterPanel.hidden = true;
+            renderedGroup = null;
+            return;
+        }
+
+        if (!force && renderedGroup === group) return;
+
+        rosterList.replaceChildren();
+        const entries = groupData[group] || [];
+
+        addRosterSection(
+            "ZAWODNICY / RODZICE",
+            entries.filter(function (entry) {
+                return entry.type === "player";
+            })
+        );
+
+        addRosterSection(
+            "TRENERZY PRZYPISANI DO GRUPY",
+            entries.filter(function (entry) {
+                return entry.type === "coach";
+            })
+        );
+
+        if (!entries.length) {
+            const empty = document.createElement("p");
+            empty.textContent = "Brak odbiorców z prawidłowym numerem telefonu w tej grupie.";
+            rosterList.appendChild(empty);
+        }
+
+        rosterPanel.hidden = false;
+        renderedGroup = group;
+    }
+
+    function updateMode() {
+        let mode = "group";
+        radios.forEach(function (radio) {
+            if (radio.checked) mode = radio.value;
+        });
+
+        groupSection.hidden = mode !== "group";
+        playerSection.hidden = mode !== "players";
+
+        if (mode === "group") renderRoster(false);
+    }
+
+    groupSelect.addEventListener("change", function () {
+        renderRoster(true);
+    });
+
+    radios.forEach(function (radio) {
+        radio.addEventListener("change", updateMode);
+    });
+
+    updateMode();
+})();
+</script>
 {% endblock %}

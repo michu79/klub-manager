@@ -129,12 +129,12 @@
             <label>Status
                 <select name="status">
                     <option value="">Wszystkie</option>
-                    {% for item in ["pending", "sent", "failed", "received", "retried", "retrying"] %}
+                    {% for item in ["pending", "sent", "failed", "received", "read", "retried", "retrying"] %}
                     <option value="{{ item }}" {% if status == item %}selected{% endif %}>
                         {% if item == "pending" %}Oczekuje
                         {% elif item == "sent" %}Wysłano
                         {% elif item == "failed" %}Błąd
-                        {% elif item == "received" %}Odebrano
+                        {% elif item == "received" %}Nowa / nieprzeczytana{% elif item == "read" %}Przeczytano
                         {% elif item == "retried" %}Ponowiono
                         {% else %}Ponawianie{% endif %}
                     </option>
@@ -203,7 +203,7 @@
                 {% if row["status"] == "sent" %}Wysłano
                 {% elif row["status"] == "pending" %}Oczekuje
                 {% elif row["status"] == "failed" %}Błąd
-                {% elif row["status"] == "received" %}Odebrano
+                {% elif row["status"] == "received" %}Nowa / nieprzeczytana{% elif row["status"] == "read" %}Przeczytano
                 {% elif row["status"] == "retried" %}Ponowiono
                 {% elif row["status"] == "retrying" %}Ponawianie
                 {% else %}{{ row["status"] }}{% endif %}

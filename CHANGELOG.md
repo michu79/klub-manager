@@ -1,5 +1,14 @@
 # Changelog
 
+## Wersja 1.3.44 - 2026-12-19
+- Dodano wybór pojedynczych zawodników i trenerów przypisanych do wybranej grupy treningowej podczas wysyłania SMS.
+- Dodano ponowną weryfikację odbiorców przed wysyłką i deduplikację numerów telefonów.
+- Powiększono pole treści wiadomości SMS.
+- Dodano panel nowych wiadomości SMS na dashboardzie administratora z możliwością oznaczania jako przeczytane.
+- Dodano filtrowanie historii SMS według statusu przeczytania.
+
+
+
 ## Wersja 1.3.43 - 2026-12-19
 - Dodano grupę Trenerzy jako osobną grupę odbiorców SMS.
 - Dodano podgląd aktywnych trenerów przed wysyłką.

@@ -29,6 +29,38 @@
 </div>
 </div>
 
+{% if is_admin %}
+<div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <h3>Nowe wiadomości SMS</h3>
+        <strong>{{ new_sms_count }} nieprzeczytanych</strong>
+    </div>
+
+    {% if new_sms_messages %}
+        {% for sms in new_sms_messages %}
+        <div style="padding:12px 0;border-top:1px solid var(--border,#ddd)">
+            <strong>{{ sms.contact_name }}</strong>
+            <small class="muted">
+                {{ sms.phone }} · {{ sms.display_date }}
+            </small>
+            <p style="white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0">
+                {{ sms.message }}
+            </p>
+            <form method="post"
+                  action="{{ url_for('sms_mark_read', message_id=sms.id) }}">
+                <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                <button type="submit" class="secondary">Oznacz jako przeczytane</button>
+            </form>
+        </div>
+        {% endfor %}
+    {% else %}
+        <p class="muted">Brak nowych wiadomości SMS.</p>
+    {% endif %}
+
+    <p><a href="{{ url_for('sms_history', direction='incoming') }}">Otwórz odebrane SMS →</a></p>
+</div>
+{% endif %}
+
 <div class="card">
 <h3>Grupy</h3>
 <div class="grid">

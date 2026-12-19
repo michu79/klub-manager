@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.43"
+APP_VERSION = "1.3.44"
 
 @app.context_processor
 def inject_app_version():
@@ -131,14 +131,16 @@ def normalize_incoming_sms_phone(value):
 
 
 
+
 def get_sms_recipients(
     group_name=None,
     player_ids=None,
     include_players=True,
     include_coaches=False,
     coach_ids=None,
+    coach_group_name=None,
 ):
-    """Zwraca odbiorców SMS bez duplikowania numerów."""
+    """Łączy odbiorców SMS po znormalizowanym numerze telefonu."""
     recipients = {}
 
     def add_unique(target, value):
@@ -160,112 +162,138 @@ def get_sms_recipients(
         return recipients[phone]
 
     if include_players:
-        explicit_selection = player_ids is not None
-        selected_ids = list(dict.fromkeys(
-            int(value) for value in (player_ids or [])
-            if str(value).isdigit()
+        explicit = player_ids is not None
+        selected = list(dict.fromkeys(
+            int(v) for v in (player_ids or [])
+            if str(v).isdigit()
         ))
 
-        if explicit_selection and not selected_ids:
-            return []
+        if not explicit or selected:
+            query = """
+                SELECT p.id, p.first_name, p.last_name,
+                       p.parent_name, p.group_name, p.phone
+                FROM players p
+                WHERE p.active=1
+                  AND p.sms_notifications=1
+                  AND p.phone IS NOT NULL
+                  AND TRIM(p.phone)<>''
+            """
+            params = []
 
-        query = """
-            SELECT id, first_name, last_name, parent_name,
-                   group_name, phone
-            FROM players
-            WHERE active = 1
-              AND sms_notifications = 1
-              AND phone IS NOT NULL
-              AND TRIM(phone) <> ''
-        """
-        params = []
+            if group_name:
+                query += """
+                    AND (
+                        TRIM(COALESCE(p.group_name,''))=?
+                        OR EXISTS (
+                            SELECT 1 FROM player_groups pg
+                            WHERE pg.player_id=p.id
+                              AND TRIM(pg.group_name)=?
+                        )
+                    )
+                """
+                params.extend([group_name, group_name])
 
-        if group_name:
-            query += " AND group_name = ?"
-            params.append(group_name)
+            if explicit:
+                query += " AND p.id IN (" + ",".join(
+                    "?" for _ in selected
+                ) + ")"
+                params.extend(selected)
 
-        if explicit_selection:
-            query += " AND id IN (" + ",".join(
-                "?" for _ in selected_ids
-            ) + ")"
-            params.extend(selected_ids)
+            query += " ORDER BY p.last_name, p.first_name"
 
-        query += " ORDER BY last_name, first_name"
+            with connect() as db:
+                rows = db.execute(query, params).fetchall()
 
-        with connect() as db:
-            rows = db.execute(query, params).fetchall()
+            for row in rows:
+                phone = normalize_sms_phone(row["phone"])
+                if not phone:
+                    continue
 
-        for row in rows:
-            phone = normalize_sms_phone(row["phone"])
-            if not phone:
-                continue
+                recipient = get_recipient(phone)
+                player_name = (
+                    f'{row["first_name"]} {row["last_name"]}'.strip()
+                )
+                parent_name = str(row["parent_name"] or "").strip()
 
-            recipient = get_recipient(phone)
-            player_name = (
-                f'{row["first_name"]} {row["last_name"]}'.strip()
-            )
-            parent_name = str(row["parent_name"] or "").strip()
+                add_unique(recipient["player_ids"], row["id"])
+                add_unique(recipient["player_names"], player_name)
+                add_unique(
+                    recipient["contact_names"],
+                    parent_name or player_name
+                )
 
-            add_unique(recipient["player_ids"], row["id"])
-            add_unique(recipient["player_names"], player_name)
-            add_unique(
-                recipient["contact_names"],
-                parent_name or player_name
-            )
+                if parent_name:
+                    add_unique(recipient["parent_names"], parent_name)
 
-            if parent_name:
-                add_unique(recipient["parent_names"], parent_name)
-
-            if row["group_name"]:
-                add_unique(recipient["groups"], row["group_name"])
+                if group_name:
+                    add_unique(recipient["groups"], group_name)
+                elif row["group_name"]:
+                    add_unique(recipient["groups"], row["group_name"])
 
     if include_coaches:
-        query = """
-            SELECT id, first_name, last_name, phone
-            FROM coaches
-            WHERE active = 1
-              AND phone IS NOT NULL
-              AND TRIM(phone) <> ''
-        """
-        params = []
+        explicit = coach_ids is not None
+        selected = list(dict.fromkeys(
+            int(v) for v in (coach_ids or [])
+            if str(v).isdigit()
+        ))
 
-        if coach_ids is not None:
-            selected_coaches = list(dict.fromkeys(
-                int(value) for value in coach_ids
-                if str(value).isdigit()
-            ))
+        if not explicit or selected:
+            if coach_group_name:
+                query = """
+                    SELECT DISTINCT c.id, c.first_name, c.last_name,
+                           c.phone, cg.group_name
+                    FROM coaches c
+                    JOIN coach_groups cg ON cg.coach_id=c.id
+                    WHERE c.active=1
+                      AND c.phone IS NOT NULL
+                      AND TRIM(c.phone)<>''
+                      AND TRIM(cg.group_name)=?
+                """
+                params = [coach_group_name]
+            else:
+                query = """
+                    SELECT c.id, c.first_name, c.last_name,
+                           c.phone, NULL AS group_name
+                    FROM coaches c
+                    WHERE c.active=1
+                      AND c.phone IS NOT NULL
+                      AND TRIM(c.phone)<>''
+                """
+                params = []
 
-            if not selected_coaches:
-                return []
+            if explicit:
+                query += " AND c.id IN (" + ",".join(
+                    "?" for _ in selected
+                ) + ")"
+                params.extend(selected)
 
-            query += " AND id IN (" + ",".join(
-                "?" for _ in selected_coaches
-            ) + ")"
-            params.extend(selected_coaches)
+            query += " ORDER BY c.last_name, c.first_name"
 
-        query += " ORDER BY last_name, first_name"
+            with connect() as db:
+                rows = db.execute(query, params).fetchall()
 
-        with connect() as db:
-            rows = db.execute(query, params).fetchall()
+            for row in rows:
+                phone = normalize_sms_phone(row["phone"])
+                if not phone:
+                    continue
 
-        for row in rows:
-            phone = normalize_sms_phone(row["phone"])
-            if not phone:
-                continue
+                recipient = get_recipient(phone)
+                coach_name = (
+                    f'{row["first_name"]} {row["last_name"]}'.strip()
+                )
 
-            recipient = get_recipient(phone)
-            coach_name = (
-                f'{row["first_name"]} {row["last_name"]}'.strip()
-            )
+                add_unique(recipient["coach_ids"], row["id"])
+                add_unique(recipient["coach_names"], coach_name)
+                add_unique(
+                    recipient["contact_names"],
+                    coach_name + " (trener)"
+                )
 
-            add_unique(recipient["coach_ids"], row["id"])
-            add_unique(recipient["coach_names"], coach_name)
-            add_unique(
-                recipient["contact_names"],
-                coach_name + " (trener)"
-            )
+                if row["group_name"]:
+                    add_unique(recipient["groups"], row["group_name"])
 
     return list(recipients.values())
+
 
 def sms_gateway_request(method, path, payload=None):
     """Wykonuje uwierzytelnione żądanie do Gammu SMS Gateway."""
@@ -1413,6 +1441,77 @@ def init_db():
             """)
 
 
+def get_sms_group_roster(group_name):
+    """Zwraca widoczną listę zawodników i trenerów danej grupy."""
+    roster = []
+
+    with connect() as db:
+        players = db.execute("""
+            SELECT p.id, p.first_name, p.last_name,
+                   p.parent_name, p.phone
+            FROM players p
+            WHERE p.active=1
+              AND p.sms_notifications=1
+              AND p.phone IS NOT NULL
+              AND TRIM(p.phone)<>''
+              AND (
+                  TRIM(COALESCE(p.group_name,''))=?
+                  OR EXISTS (
+                      SELECT 1 FROM player_groups pg
+                      WHERE pg.player_id=p.id
+                        AND TRIM(pg.group_name)=?
+                  )
+              )
+            ORDER BY p.last_name, p.first_name
+        """, (group_name, group_name)).fetchall()
+
+        coaches = db.execute("""
+            SELECT DISTINCT c.id, c.first_name, c.last_name, c.phone
+            FROM coaches c
+            JOIN coach_groups cg ON cg.coach_id=c.id
+            WHERE c.active=1
+              AND TRIM(cg.group_name)=?
+              AND c.phone IS NOT NULL
+              AND TRIM(c.phone)<>''
+            ORDER BY c.last_name, c.first_name
+        """, (group_name,)).fetchall()
+
+    for row in players:
+        phone = normalize_sms_phone(row["phone"])
+        if not phone:
+            continue
+
+        player_name = f'{row["first_name"]} {row["last_name"]}'.strip()
+        parent_name = str(row["parent_name"] or "").strip()
+
+        roster.append({
+            "token": f'player:{row["id"]}',
+            "type": "player",
+            "name": parent_name or player_name,
+            "detail": (
+                f"Zawodnik: {player_name}"
+                if parent_name else "Zawodnik / rodzic"
+            ),
+            "phone": phone,
+        })
+
+    for row in coaches:
+        phone = normalize_sms_phone(row["phone"])
+        if not phone:
+            continue
+
+        name = f'{row["first_name"]} {row["last_name"]}'.strip()
+
+        roster.append({
+            "token": f'coach:{row["id"]}',
+            "type": "coach",
+            "name": name,
+            "detail": "Trener",
+            "phone": phone,
+        })
+
+    return roster
+
 
 @app.route("/sms/settings", methods=["GET", "POST"])
 def sms_settings():
@@ -1461,6 +1560,7 @@ def sms_settings():
     )
 
 
+
 @app.route("/sms/send", methods=["GET", "POST"])
 def sms_send():
     if session.get("role") != "admin":
@@ -1468,42 +1568,55 @@ def sms_send():
 
     with connect() as db:
         groups = db.execute("""
-            SELECT DISTINCT TRIM(group_name) AS group_name
-            FROM players
-            WHERE active = 1
-              AND group_name IS NOT NULL
-              AND TRIM(group_name) <> ''
+            SELECT group_name FROM (
+                SELECT DISTINCT TRIM(group_name) AS group_name
+                FROM players
+                WHERE active=1 AND group_name IS NOT NULL
+                  AND TRIM(group_name)<>''
+                UNION
+                SELECT DISTINCT TRIM(pg.group_name)
+                FROM player_groups pg
+                JOIN players p ON p.id=pg.player_id
+                WHERE p.active=1
+                UNION
+                SELECT DISTINCT TRIM(cg.group_name)
+                FROM coach_groups cg
+                JOIN coaches c ON c.id=cg.coach_id
+                WHERE c.active=1
+            )
+            WHERE group_name IS NOT NULL AND group_name<>''
             ORDER BY group_name
         """).fetchall()
 
         players = db.execute("""
             SELECT id, first_name, last_name, group_name, phone
             FROM players
-            WHERE active = 1
-              AND sms_notifications = 1
+            WHERE active=1
+              AND sms_notifications=1
               AND phone IS NOT NULL
-              AND TRIM(phone) <> ''
+              AND TRIM(phone)<>''
             ORDER BY group_name, last_name, first_name
         """).fetchall()
 
-    coach_recipients = get_sms_recipients(
-        include_players=False,
-        include_coaches=True,
-    )
+    group_names = [r["group_name"] for r in groups]
 
     if request.method == "GET":
+        group_roster = {
+            name: get_sms_group_roster(name)
+            for name in group_names
+        }
         return render_template(
             "sms_send.html",
-            groups=[r["group_name"] for r in groups],
+            groups=group_names,
             players=players,
-            coach_count=len(coach_recipients),
+            group_roster=group_roster,
         )
 
     mode = request.form.get("recipient_mode", "")
     message = request.form.get("message", "").strip()
     group_name = None
-    player_ids = None
-    coach_ids = None
+    player_ids = []
+    coach_ids = []
 
     if not message:
         flash("Wpisz treść wiadomości SMS.", "error")
@@ -1512,33 +1625,45 @@ def sms_send():
     if mode == "group":
         group_name = request.form.get("group_name", "").strip()
 
-        if group_name not in [r["group_name"] for r in groups]:
+        if group_name not in group_names:
             flash("Wybierz prawidłową grupę.", "error")
             return redirect(url_for("sms_send"))
 
-        recipients = get_sms_recipients(group_name=group_name)
+        for token in request.form.getlist("group_recipient_ids"):
+            if ":" not in token:
+                continue
+
+            kind, value = token.split(":", 1)
+            if not value.isdigit():
+                continue
+
+            if kind == "player":
+                player_ids.append(int(value))
+            elif kind == "coach":
+                coach_ids.append(int(value))
+
+        player_ids = list(dict.fromkeys(player_ids))
+        coach_ids = list(dict.fromkeys(coach_ids))
+
+        recipients = get_sms_recipients(
+            group_name=group_name,
+            player_ids=player_ids,
+            include_players=True,
+            include_coaches=True,
+            coach_ids=coach_ids,
+            coach_group_name=group_name,
+        )
 
     elif mode == "players":
         player_ids = request.form.getlist("player_ids")
         recipients = get_sms_recipients(player_ids=player_ids)
 
-    elif mode == "coaches":
-        recipients = coach_recipients
-        coach_ids = sorted({
-            coach_id
-            for recipient in recipients
-            for coach_id in recipient["coach_ids"]
-        })
-
     else:
-        flash("Wybierz grupę, zawodników lub trenerów.", "error")
+        flash("Wybierz grupę albo konkretnych zawodników.", "error")
         return redirect(url_for("sms_send"))
 
     if not recipients:
-        flash(
-            "Brak uprawnionych odbiorców z prawidłowym numerem telefonu.",
-            "error",
-        )
+        flash("Nie zaznaczono żadnego prawidłowego odbiorcy.", "error")
         return redirect(url_for("sms_send"))
 
     confirmation_id = secrets.token_urlsafe(24)
@@ -1548,8 +1673,8 @@ def sms_send():
         "mode": mode,
         "message": message,
         "group_name": group_name,
-        "player_ids": player_ids or [],
-        "coach_ids": coach_ids or [],
+        "player_ids": player_ids,
+        "coach_ids": coach_ids,
     }
 
     return render_template(
@@ -1558,10 +1683,11 @@ def sms_send():
         message=message,
         mode=mode,
         group_name=group_name,
-        player_ids=player_ids or [],
-        coach_ids=coach_ids or [],
+        player_ids=player_ids,
+        coach_ids=coach_ids,
         confirmation_id=confirmation_id,
     )
+
 
 
 @app.route("/sms/send/confirm", methods=["POST"])
@@ -1585,28 +1711,29 @@ def sms_send_confirm():
 
     mode = pending["mode"]
     message = pending["message"]
-    group_name = pending["group_name"]
-    player_ids = pending["player_ids"] if mode == "players" else None
-    coach_ids = pending.get("coach_ids", []) if mode == "coaches" else None
+    group_name = pending.get("group_name")
+    player_ids = pending.get("player_ids", [])
+    coach_ids = pending.get("coach_ids", [])
 
     if not message:
         abort(400, "Treść SMS jest pusta.")
 
     if mode == "group" and group_name:
-        recipients = get_sms_recipients(group_name=group_name)
-    elif mode == "players" and player_ids:
-        recipients = get_sms_recipients(player_ids=player_ids)
-    elif mode == "coaches" and coach_ids:
         recipients = get_sms_recipients(
-            include_players=False,
+            group_name=group_name,
+            player_ids=player_ids,
+            include_players=True,
             include_coaches=True,
             coach_ids=coach_ids,
+            coach_group_name=group_name,
         )
+    elif mode == "players" and player_ids:
+        recipients = get_sms_recipients(player_ids=player_ids)
     else:
         abort(400, "Nieprawidłowy wybór odbiorców.")
 
     if not recipients:
-        abort(400, "Brak uprawnionych odbiorców.")
+        abort(400, "Brak prawidłowych odbiorców.")
 
     sent = 0
     failed = 0
@@ -1893,6 +2020,29 @@ def sms_history():
         sms_source_label=sms_source_label,
         resolve_sms_contact=resolve_sms_contact,
     )
+
+
+@app.route("/sms/mark-read/<int:message_id>", methods=["POST"])
+def sms_mark_read(message_id):
+    if session.get("role") != "admin":
+        abort(403)
+
+    with connect() as db:
+        result = db.execute("""
+            UPDATE sms_messages
+            SET status='read'
+            WHERE id=?
+              AND direction='incoming'
+              AND status='received'
+        """, (message_id,))
+
+    if result.rowcount:
+        flash("Wiadomość SMS oznaczona jako przeczytana.", "success")
+    else:
+        flash("Wiadomość nie jest już nowa albo nie istnieje.", "warning")
+
+    return redirect(url_for("dashboard"))
+
 
 
 AUDIT_FIELD_LABELS = {
@@ -6092,6 +6242,96 @@ def dashboard():
 
             grant_tenders.append(tender)
 
+
+    new_sms_count = 0
+    new_sms_messages = []
+
+    if session.get("role") == "admin":
+        with connect() as db:
+            new_sms_count = db.execute("""
+                SELECT COUNT(*) FROM sms_messages
+                WHERE direction='incoming' AND status='received'
+            """).fetchone()[0]
+
+            sms_rows = db.execute("""
+                SELECT id, phone, message, created_at
+                FROM sms_messages
+                WHERE direction='incoming' AND status='received'
+                ORDER BY created_at DESC, id DESC
+                LIMIT 5
+            """).fetchall()
+
+            player_contacts = db.execute("""
+                SELECT phone, parent_name, first_name, last_name
+                FROM players
+                WHERE phone IS NOT NULL AND TRIM(phone)<>''
+            """).fetchall()
+
+            coach_contacts = db.execute("""
+                SELECT phone, first_name, last_name
+                FROM coaches
+                WHERE phone IS NOT NULL AND TRIM(phone)<>''
+            """).fetchall()
+
+        contact_map = {}
+
+        def add_dashboard_contact(phone_value, name):
+            key = (
+                normalize_sms_phone(phone_value)
+                or normalize_incoming_sms_phone(phone_value)
+            )
+            if not key or not name:
+                return
+            names = contact_map.setdefault(key, [])
+            if name not in names:
+                names.append(name)
+
+        for contact in player_contacts:
+            player_name = (
+                f'{contact["first_name"]} {contact["last_name"]}'.strip()
+            )
+            parent_name = str(contact["parent_name"] or "").strip()
+            add_dashboard_contact(
+                contact["phone"], parent_name or player_name
+            )
+
+        for contact in coach_contacts:
+            coach_name = (
+                f'{contact["first_name"]} {contact["last_name"]}'.strip()
+            )
+            add_dashboard_contact(
+                contact["phone"], coach_name + " (trener)"
+            )
+
+        for row in sms_rows:
+            item = dict(row)
+            key = (
+                normalize_sms_phone(item["phone"])
+                or normalize_incoming_sms_phone(item["phone"])
+            )
+            item["contact_name"] = (
+                ", ".join(contact_map.get(key, []))
+                if key else item["phone"]
+            )
+
+            try:
+                parsed = datetime.fromisoformat(
+                    str(item["created_at"]).replace("Z", "+00:00")
+                )
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(
+                        tzinfo=ZoneInfo("Europe/Warsaw")
+                    )
+                else:
+                    parsed = parsed.astimezone(
+                        ZoneInfo("Europe/Warsaw")
+                    )
+                item["display_date"] = parsed.strftime("%d.%m.%Y %H:%M")
+            except (ValueError, TypeError):
+                item["display_date"] = item["created_at"]
+
+            new_sms_messages.append(item)
+
     return render_template(
         "dashboard.html",
         players=count,
@@ -6107,7 +6347,9 @@ def dashboard():
         arrears_count=len(arrears_list),
         arrears_list=arrears_list,
         current_month=current_month,
-        grant_tenders=grant_tenders
+        grant_tenders=grant_tenders,
+        new_sms_count=new_sms_count,
+        new_sms_messages=new_sms_messages
     )
 
 @app.route("/monthly-report")
