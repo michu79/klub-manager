@@ -1,3 +1,9 @@
+## Wersja 1.3.47 - 2026-12-19
+
+- Zwiększono maksymalną szerokość nagłówka i głównej zawartości do 1350 px.
+- Dodano przycisk oznaczania odebranych wiadomości SMS jako przeczytanych.
+- Po oznaczeniu wiadomości następuje powrót do historii z zachowaniem filtrów i strony.
+
 ## Wersja 1.3.46 - 2026-12-19
 
 - Usunięto duży panel nowych wiadomości SMS z pulpitu głównego.

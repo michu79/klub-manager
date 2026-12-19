@@ -220,7 +220,18 @@
                 {% endif %}
             </td>
             <td>
-                {% if row["direction"] == "outgoing" and row["status"] == "failed" %}
+                {% if row["direction"] == "incoming" and row["status"] == "received" %}
+                <form method="post" action="{{ url_for('sms_mark_read', message_id=row['id']) }}">
+                    <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                    <input type="hidden" name="page" value="{{ page }}">
+                    <input type="hidden" name="date_from" value="{{ date_from }}">
+                    <input type="hidden" name="date_to" value="{{ date_to }}">
+                    <input type="hidden" name="phone" value="{{ phone }}">
+                    <input type="hidden" name="status" value="{{ status }}">
+                    <input type="hidden" name="direction" value="{{ direction }}">
+                    <button type="submit" class="secondary">Oznacz jako przeczytaną</button>
+                </form>
+                {% elif row["direction"] == "outgoing" and row["status"] == "failed" %}
                 <form method="post" action="{{ url_for('sms_retry', message_id=row['id']) }}">
                     <input type="hidden" name="_csrf" value="{{ csrf_token }}">
                     <button type="submit" class="secondary">Ponów wysyłkę</button>

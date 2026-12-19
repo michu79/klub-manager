@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.46"
+APP_VERSION = "1.3.47"
 
 @app.context_processor
 def inject_app_version():
@@ -2032,7 +2032,15 @@ def sms_mark_read(message_id):
     else:
         flash("Wiadomość nie jest już nowa albo nie istnieje.", "warning")
 
-    return redirect(url_for("dashboard"))
+    return redirect(url_for(
+        "sms_history",
+        page=request.form.get("page", 1, type=int),
+        date_from=request.form.get("date_from", ""),
+        date_to=request.form.get("date_to", ""),
+        phone=request.form.get("phone", ""),
+        status=request.form.get("status", ""),
+        direction=request.form.get("direction", "incoming"),
+    ))
 
 
 
