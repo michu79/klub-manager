@@ -1,3 +1,10 @@
+## Wersja 1.3.46 - 2026-12-19
+
+- Usunięto duży panel nowych wiadomości SMS z pulpitu głównego.
+- Dodano mały licznik nieprzeczytanych SMS w nagłówku obok logo klubu.
+- Kliknięcie licznika otwiera historię odebranych wiadomości.
+- Ograniczono pobieranie danych SMS na dashboardzie do samego licznika.
+
 # Changelog
 
 ## Wersja 1.3.45 - 2026-12-19

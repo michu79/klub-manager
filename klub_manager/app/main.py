@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.45"
+APP_VERSION = "1.3.46"
 
 @app.context_processor
 def inject_app_version():
@@ -2730,6 +2730,17 @@ def logout():
 def common():
     session.setdefault("_csrf", secrets.token_urlsafe(32))
 
+    new_sms_count = 0
+    if session.get("role") == "admin":
+        try:
+            with connect() as db:
+                new_sms_count = db.execute("""
+                    SELECT COUNT(*) FROM sms_messages
+                    WHERE direction='incoming' AND status='received'
+                """).fetchone()[0]
+        except sqlite3.Error:
+            pass
+
     group_labels = {}
     try:
         with connect() as db:
@@ -2760,6 +2771,7 @@ def common():
         "csrf_token": session["_csrf"],
         "is_admin": session.get("role") == "admin",
         "group_labels": group_labels,
+        "new_sms_count": new_sms_count,
     }
 
 
@@ -6234,95 +6246,6 @@ def dashboard():
             grant_tenders.append(tender)
 
 
-    new_sms_count = 0
-    new_sms_messages = []
-
-    if session.get("role") == "admin":
-        with connect() as db:
-            new_sms_count = db.execute("""
-                SELECT COUNT(*) FROM sms_messages
-                WHERE direction='incoming' AND status='received'
-            """).fetchone()[0]
-
-            sms_rows = db.execute("""
-                SELECT id, phone, message, created_at
-                FROM sms_messages
-                WHERE direction='incoming' AND status='received'
-                ORDER BY created_at DESC, id DESC
-                LIMIT 5
-            """).fetchall()
-
-            player_contacts = db.execute("""
-                SELECT phone, parent_name, first_name, last_name
-                FROM players
-                WHERE phone IS NOT NULL AND TRIM(phone)<>''
-            """).fetchall()
-
-            coach_contacts = db.execute("""
-                SELECT phone, first_name, last_name
-                FROM coaches
-                WHERE phone IS NOT NULL AND TRIM(phone)<>''
-            """).fetchall()
-
-        contact_map = {}
-
-        def add_dashboard_contact(phone_value, name):
-            key = (
-                normalize_sms_phone(phone_value)
-                or normalize_incoming_sms_phone(phone_value)
-            )
-            if not key or not name:
-                return
-            names = contact_map.setdefault(key, [])
-            if name not in names:
-                names.append(name)
-
-        for contact in player_contacts:
-            player_name = (
-                f'{contact["first_name"]} {contact["last_name"]}'.strip()
-            )
-            parent_name = str(contact["parent_name"] or "").strip()
-            add_dashboard_contact(
-                contact["phone"], parent_name or player_name
-            )
-
-        for contact in coach_contacts:
-            coach_name = (
-                f'{contact["first_name"]} {contact["last_name"]}'.strip()
-            )
-            add_dashboard_contact(
-                contact["phone"], coach_name + " (trener)"
-            )
-
-        for row in sms_rows:
-            item = dict(row)
-            key = (
-                normalize_sms_phone(item["phone"])
-                or normalize_incoming_sms_phone(item["phone"])
-            )
-            item["contact_name"] = (
-                ", ".join(contact_map.get(key, []))
-                if key else item["phone"]
-            )
-
-            try:
-                parsed = datetime.fromisoformat(
-                    str(item["created_at"]).replace("Z", "+00:00")
-                )
-                if parsed.tzinfo is None:
-                    parsed = parsed.replace(
-                        tzinfo=ZoneInfo("Europe/Warsaw")
-                    )
-                else:
-                    parsed = parsed.astimezone(
-                        ZoneInfo("Europe/Warsaw")
-                    )
-                item["display_date"] = parsed.strftime("%d.%m.%Y %H:%M")
-            except (ValueError, TypeError):
-                item["display_date"] = item["created_at"]
-
-            new_sms_messages.append(item)
-
     return render_template(
         "dashboard.html",
         players=count,
@@ -6339,8 +6262,6 @@ def dashboard():
         arrears_list=arrears_list,
         current_month=current_month,
         grant_tenders=grant_tenders,
-        new_sms_count=new_sms_count,
-        new_sms_messages=new_sms_messages
     )
 
 @app.route("/monthly-report")

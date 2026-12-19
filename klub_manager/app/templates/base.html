@@ -10,6 +10,9 @@ body{margin:0;background:#f1f4f8;color:#24344b;font-family:Arial,sans-serif}
 header{background:linear-gradient(120deg,#172b43 0%,#3b2026 65%,#a51e2d 100%);color:white;padding:25px 22px;border-bottom:5px solid #f3c623}
 .brand{max-width:1100px;margin:auto}
 .brand-heading{display:flex;align-items:center;gap:20px}
+.sms-header-link{margin-left:auto;flex-shrink:0;color:#fff;text-decoration:none;font-size:13px;font-weight:bold;padding:7px 10px;border:1px solid #ffffff55;border-radius:20px;background:#ffffff18;white-space:nowrap}
+.sms-header-link:hover{background:#f3c623;color:#222;border-color:#f3c623}
+@media(max-width:600px){.sms-header-link{font-size:11px;padding:6px 8px}}
 .club-logo{width:100px;height:100px;object-fit:contain;flex-shrink:0}
 .brand-text{min-width:0}
 
@@ -85,6 +88,11 @@ h2{font-size:23px}
 <div class="club">LUKS ORZEŁ LIPNO ❤️💛</div>
 <div class="subtitle">Dwa sporty. Wspólne barwy.</div>
 </div>
+{% if is_admin %}
+<a class="sms-header-link" href="{{ url_for('sms_history', direction='incoming') }}">
+    ✉ SMS: {{ new_sms_count }} nowych
+</a>
+{% endif %}
 </div>
 <nav class="main-nav">
 <a class="nav-home" href="{{ url_for('dashboard') }}">🏠 Panel główny</a>
