@@ -1,3 +1,8 @@
+## Wersja 1.3.49 - 2026-12-19
+
+- Zmieniono kolejność grup treningowych na dashboardzie według kategorii wiekowych.
+- Ustawiono siatkówkę na końcu listy grup.
+
 ## Wersja 1.3.48 - 2026-12-19
 
 - Dodano możliwość usuwania odebranych wiadomości SMS z karty SIM przy zachowaniu historii w Klub Managerze.

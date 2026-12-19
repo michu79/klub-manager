@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.48"
+APP_VERSION = "1.3.49"
 
 @app.context_processor
 def inject_app_version():
@@ -6205,7 +6205,19 @@ def dashboard():
               AND group_name IS NOT NULL
               AND TRIM(group_name) != ''
             GROUP BY TRIM(group_name)
-            ORDER BY TRIM(group_name)
+            ORDER BY
+                CASE
+                    WHEN TRIM(group_name) LIKE 'Skrzat%' THEN 1
+                    WHEN TRIM(group_name) LIKE 'Żak%' THEN 2
+                    WHEN TRIM(group_name) LIKE 'Orlik E2%' THEN 3
+                    WHEN TRIM(group_name) LIKE 'Orlik E1%' THEN 4
+                    WHEN TRIM(group_name) LIKE 'Młodzik%' THEN 5
+                    WHEN TRIM(group_name) LIKE 'Trampkarz%' THEN 6
+                    WHEN TRIM(group_name) LIKE 'Senior%' THEN 7
+                    WHEN TRIM(group_name) LIKE 'Siatkówka%' THEN 8
+                    ELSE 9
+                END,
+                TRIM(group_name)
         """).fetchall()
 
         payments_month = db.execute("""
