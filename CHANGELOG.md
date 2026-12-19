@@ -1,5 +1,12 @@
 # Changelog
 
+## Wersja 1.3.45 - 2026-12-19
+- Rozdzielono wybór trenerów od grup treningowych podczas wysyłania SMS.
+- Grupy treningowe obejmują wyłącznie zawodników i rodziców.
+- Dodano osobną listę aktywnych trenerów z możliwością wyboru pojedynczych osób.
+- Dodano zaznaczanie i odznaczanie wszystkich trenerów.
+- Zachowano ponowną weryfikację odbiorców i deduplikację numerów telefonów.
+
 ## Wersja 1.3.44 - 2026-12-19
 - Dodano wybór pojedynczych zawodników i trenerów przypisanych do wybranej grupy treningowej podczas wysyłania SMS.
 - Dodano ponowną weryfikację odbiorców przed wysyłką i deduplikację numerów telefonów.

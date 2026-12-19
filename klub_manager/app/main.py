@@ -21,7 +21,7 @@ from werkzeug.utils import secure_filename
 
 app = Flask(__name__)
 
-APP_VERSION = "1.3.44"
+APP_VERSION = "1.3.45"
 
 @app.context_processor
 def inject_app_version():
@@ -1442,7 +1442,7 @@ def init_db():
 
 
 def get_sms_group_roster(group_name):
-    """Zwraca widoczną listę zawodników i trenerów danej grupy."""
+    """Zwraca widoczną listę zawodników i rodziców danej grupy."""
     roster = []
 
     with connect() as db:
@@ -1465,16 +1465,7 @@ def get_sms_group_roster(group_name):
             ORDER BY p.last_name, p.first_name
         """, (group_name, group_name)).fetchall()
 
-        coaches = db.execute("""
-            SELECT DISTINCT c.id, c.first_name, c.last_name, c.phone
-            FROM coaches c
-            JOIN coach_groups cg ON cg.coach_id=c.id
-            WHERE c.active=1
-              AND TRIM(cg.group_name)=?
-              AND c.phone IS NOT NULL
-              AND TRIM(c.phone)<>''
-            ORDER BY c.last_name, c.first_name
-        """, (group_name,)).fetchall()
+
 
     for row in players:
         phone = normalize_sms_phone(row["phone"])
@@ -1495,20 +1486,7 @@ def get_sms_group_roster(group_name):
             "phone": phone,
         })
 
-    for row in coaches:
-        phone = normalize_sms_phone(row["phone"])
-        if not phone:
-            continue
 
-        name = f'{row["first_name"]} {row["last_name"]}'.strip()
-
-        roster.append({
-            "token": f'coach:{row["id"]}',
-            "type": "coach",
-            "name": name,
-            "detail": "Trener",
-            "phone": phone,
-        })
 
     return roster
 
@@ -1578,11 +1556,6 @@ def sms_send():
                 FROM player_groups pg
                 JOIN players p ON p.id=pg.player_id
                 WHERE p.active=1
-                UNION
-                SELECT DISTINCT TRIM(cg.group_name)
-                FROM coach_groups cg
-                JOIN coaches c ON c.id=cg.coach_id
-                WHERE c.active=1
             )
             WHERE group_name IS NOT NULL AND group_name<>''
             ORDER BY group_name
@@ -1598,6 +1571,15 @@ def sms_send():
             ORDER BY group_name, last_name, first_name
         """).fetchall()
 
+        coaches = db.execute("""
+            SELECT id, first_name, last_name, phone
+            FROM coaches
+            WHERE active=1
+              AND phone IS NOT NULL
+              AND TRIM(phone)<>''
+            ORDER BY last_name, first_name
+        """).fetchall()
+
     group_names = [r["group_name"] for r in groups]
 
     if request.method == "GET":
@@ -1609,6 +1591,7 @@ def sms_send():
             "sms_send.html",
             groups=group_names,
             players=players,
+            coaches=coaches,
             group_roster=group_roster,
         )
 
@@ -1630,36 +1613,40 @@ def sms_send():
             return redirect(url_for("sms_send"))
 
         for token in request.form.getlist("group_recipient_ids"):
-            if ":" not in token:
+            if not token.startswith("player:"):
                 continue
 
-            kind, value = token.split(":", 1)
-            if not value.isdigit():
-                continue
-
-            if kind == "player":
+            value = token.split(":", 1)[1]
+            if value.isdigit():
                 player_ids.append(int(value))
-            elif kind == "coach":
-                coach_ids.append(int(value))
 
         player_ids = list(dict.fromkeys(player_ids))
-        coach_ids = list(dict.fromkeys(coach_ids))
 
         recipients = get_sms_recipients(
             group_name=group_name,
             player_ids=player_ids,
             include_players=True,
-            include_coaches=True,
-            coach_ids=coach_ids,
-            coach_group_name=group_name,
+            include_coaches=False,
         )
 
     elif mode == "players":
         player_ids = request.form.getlist("player_ids")
         recipients = get_sms_recipients(player_ids=player_ids)
 
+    elif mode == "coaches":
+        coach_ids = request.form.getlist("coach_ids")
+        coach_ids = list(dict.fromkeys(
+            int(value) for value in coach_ids if str(value).isdigit()
+        ))
+
+        recipients = get_sms_recipients(
+            include_players=False,
+            include_coaches=True,
+            coach_ids=coach_ids,
+        )
+
     else:
-        flash("Wybierz grupę albo konkretnych zawodników.", "error")
+        flash("Wybierz grupę, zawodników albo trenerów.", "error")
         return redirect(url_for("sms_send"))
 
     if not recipients:
@@ -1718,17 +1705,21 @@ def sms_send_confirm():
     if not message:
         abort(400, "Treść SMS jest pusta.")
 
-    if mode == "group" and group_name:
+    if mode == "group" and group_name and player_ids:
         recipients = get_sms_recipients(
             group_name=group_name,
             player_ids=player_ids,
             include_players=True,
-            include_coaches=True,
-            coach_ids=coach_ids,
-            coach_group_name=group_name,
+            include_coaches=False,
         )
     elif mode == "players" and player_ids:
         recipients = get_sms_recipients(player_ids=player_ids)
+    elif mode == "coaches" and coach_ids:
+        recipients = get_sms_recipients(
+            include_players=False,
+            include_coaches=True,
+            coach_ids=coach_ids,
+        )
     else:
         abort(400, "Nieprawidłowy wybór odbiorców.")
 

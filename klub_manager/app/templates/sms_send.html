@@ -9,12 +9,6 @@
     max-height:430px;
     overflow-y:auto;
 }
-.sms-roster-section {
-    margin-bottom:14px;
-}
-.sms-roster-section h4 {
-    margin:8px 0;
-}
 .sms-roster label,
 .sms-player-list label {
     display:flex;
@@ -42,6 +36,15 @@
     box-sizing:border-box;
     resize:vertical;
 }
+.sms-mode {
+    display:flex;
+    align-items:center;
+    gap:8px;
+    margin:12px 0;
+}
+.sms-mode input {
+    width:auto;
+}
 </style>
 
 <h2>Wyślij wiadomość SMS</h2>
@@ -52,9 +55,9 @@
 
 <h3>Wybór odbiorców</h3>
 
-<label style="display:flex;align-items:center;gap:8px;margin:12px 0">
-<input type="radio" name="recipient_mode" value="group" checked style="width:auto">
-Cała grupa treningowa – wybór osób
+<label class="sms-mode">
+    <input type="radio" name="recipient_mode" value="group" checked>
+    Grupa treningowa – zawodnicy / rodzice
 </label>
 
 <div id="sms-group-section">
@@ -67,16 +70,16 @@ Cała grupa treningowa – wybór osób
     </select>
 
     <div id="sms-group-roster" class="sms-roster" hidden>
-        <p>Wszystkie osoby są domyślnie zaznaczone. Odznacz tych, którzy nie mają otrzymać SMS.</p>
+        <p>Wszyscy zawodnicy są domyślnie zaznaczeni. Odznacz osoby, które nie mają otrzymać SMS.</p>
         <div id="sms-group-roster-list"></div>
     </div>
 </div>
 
 <hr>
 
-<label style="display:flex;align-items:center;gap:8px;margin:12px 0">
-<input type="radio" name="recipient_mode" value="players" style="width:auto">
-Wybrani zawodnicy / rodzice
+<label class="sms-mode">
+    <input type="radio" name="recipient_mode" value="players">
+    Wybrani zawodnicy / rodzice
 </label>
 
 <div id="sms-player-section" class="sms-player-list" hidden
@@ -94,6 +97,33 @@ Wybrani zawodnicy / rodzice
 {% else %}
 <p>Brak aktywnych zawodników z włączonymi powiadomieniami i wpisanym telefonem.</p>
 {% endfor %}
+</div>
+
+<hr>
+
+<label class="sms-mode">
+    <input type="radio" name="recipient_mode" value="coaches">
+    Trenerzy
+</label>
+
+<div id="sms-coach-section" class="sms-roster" hidden>
+    <p>Wybierz trenerów, którzy mają otrzymać wiadomość.</p>
+    <label>
+        <input type="checkbox" id="sms-select-all-coaches">
+        <strong>Zaznacz / odznacz wszystkich trenerów</strong>
+    </label>
+    <hr>
+    {% for coach in coaches %}
+    <label>
+        <input type="checkbox" name="coach_ids" value="{{ coach['id'] }}">
+        <span>
+            <strong>{{ coach["first_name"] }} {{ coach["last_name"] }}</strong>
+            <small class="sms-recipient-detail">{{ coach["phone"] }}</small>
+        </span>
+    </label>
+    {% else %}
+    <p>Brak aktywnych trenerów z wpisanym numerem telefonu.</p>
+    {% endfor %}
 </div>
 
 <hr>
@@ -124,19 +154,27 @@ Wybrani zawodnicy / rodzice
     const rosterList = document.getElementById("sms-group-roster-list");
     const groupSection = document.getElementById("sms-group-section");
     const playerSection = document.getElementById("sms-player-section");
+    const coachSection = document.getElementById("sms-coach-section");
     const radios = document.querySelectorAll('input[name="recipient_mode"]');
+    const selectAllCoaches = document.getElementById("sms-select-all-coaches");
 
     let renderedGroup = null;
 
-    function addRosterSection(title, entries) {
-        if (!entries.length) return;
+    function renderRoster(force) {
+        const group = groupSelect.value;
 
-        const section = document.createElement("div");
-        section.className = "sms-roster-section";
+        if (!group) {
+            rosterPanel.hidden = true;
+            renderedGroup = null;
+            return;
+        }
 
-        const heading = document.createElement("h4");
-        heading.textContent = title;
-        section.appendChild(heading);
+        if (!force && renderedGroup === group) return;
+
+        rosterList.replaceChildren();
+        const entries = (groupData[group] || []).filter(
+            entry => entry.type === "player"
+        );
 
         entries.forEach(function (entry) {
             const label = document.createElement("label");
@@ -158,43 +196,12 @@ Wybrani zawodnicy / rodzice
             content.appendChild(small);
             label.appendChild(checkbox);
             label.appendChild(content);
-            section.appendChild(label);
+            rosterList.appendChild(label);
         });
-
-        rosterList.appendChild(section);
-    }
-
-    function renderRoster(force) {
-        const group = groupSelect.value;
-
-        if (!group) {
-            rosterPanel.hidden = true;
-            renderedGroup = null;
-            return;
-        }
-
-        if (!force && renderedGroup === group) return;
-
-        rosterList.replaceChildren();
-        const entries = groupData[group] || [];
-
-        addRosterSection(
-            "ZAWODNICY / RODZICE",
-            entries.filter(function (entry) {
-                return entry.type === "player";
-            })
-        );
-
-        addRosterSection(
-            "TRENERZY PRZYPISANI DO GRUPY",
-            entries.filter(function (entry) {
-                return entry.type === "coach";
-            })
-        );
 
         if (!entries.length) {
             const empty = document.createElement("p");
-            empty.textContent = "Brak odbiorców z prawidłowym numerem telefonu w tej grupie.";
+            empty.textContent = "Brak zawodników z prawidłowym numerem telefonu w tej grupie.";
             rosterList.appendChild(empty);
         }
 
@@ -210,6 +217,7 @@ Wybrani zawodnicy / rodzice
 
         groupSection.hidden = mode !== "group";
         playerSection.hidden = mode !== "players";
+        coachSection.hidden = mode !== "coaches";
 
         if (mode === "group") renderRoster(false);
     }
@@ -221,6 +229,22 @@ Wybrani zawodnicy / rodzice
     radios.forEach(function (radio) {
         radio.addEventListener("change", updateMode);
     });
+
+    selectAllCoaches.addEventListener("change", function () {
+        coachSection.querySelectorAll('input[name="coach_ids"]').forEach(
+            checkbox => checkbox.checked = selectAllCoaches.checked
+        );
+    });
+
+    coachSection.querySelectorAll('input[name="coach_ids"]').forEach(
+        checkbox => checkbox.addEventListener("change", function () {
+            const all = Array.from(
+                coachSection.querySelectorAll('input[name="coach_ids"]')
+            );
+            selectAllCoaches.checked =
+                all.length > 0 && all.every(item => item.checked);
+        })
+    );
 
     updateMode();
 })();
